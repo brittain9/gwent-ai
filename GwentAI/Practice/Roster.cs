@@ -21,17 +21,23 @@ namespace GwentAI.Practice
             // tier 1-2 set. The prior keeps the whole roster. Null: every roster deck.
             public List<string> AiDecks;
         }
+        // Layers.AiDecks as a set: a roster with deck variants holds about 2,000 files, and a list lookup per
+        // file made a draw take 0.4 s.
+        private readonly HashSet<string> m_AiDecks;
 
         private readonly List<DeckSpec> m_Decks;
         private readonly Layers m_Layers;
         private string m_Last;
 
         public int Count => m_Decks.Count;
+        // Every deck file, in file order (DealModes' surprise draws from them all).
+        public IList<DeckSpec> Decks => m_Decks.AsReadOnly();
 
         private Roster(List<DeckSpec> decks, Layers layers)
         {
             m_Decks = decks;
             m_Layers = layers;
+            m_AiDecks = layers.AiDecks == null ? null : new HashSet<string>(layers.AiDecks);
         }
 
         // Every deck file in the directory, with the layers file; empty when
@@ -58,12 +64,14 @@ namespace GwentAI.Practice
 
         // An opponent deck: a layer by its share, a deck by its weight within
         // the layer; never a deck tagged with the playing profile's name or
-        // the previous opponent.
+        // the previous opponent; with a taste (a rival's, Rivals), only the
+        // decks it accepts; never a variant made against another faction than
+        // the human deck's (DeckSpec.Versus). One draw of `random` whatever
+        // the taste.
         // Null when no deck qualifies (the client's own deck then stays).
-        public DeckSpec Draw(Random random, string human)
+        public DeckSpec Draw(Random random, string human, Func<DeckSpec, bool> taste = null, string humanFaction = null)
         {
-            List<DeckSpec> open = m_Decks.Where(deck => !Owned(deck, human) && deck.Name != m_Last && m_Layers.Shares.ContainsKey(deck.Kind ?? "") &&
-                                                    (m_Layers.AiDecks == null || m_Layers.AiDecks.Contains(deck.Name))).ToList();
+            List<DeckSpec> open = Open(human, taste, humanFaction);
             if (open.Count == 0)
             {
                 return null;
@@ -81,6 +89,21 @@ namespace GwentAI.Practice
             }
             m_Last = open[open.Count - 1].Name;
             return open[open.Count - 1];
+        }
+
+        // Whether Draw would find a deck for this taste now.
+        public bool Offers(string human, Func<DeckSpec, bool> taste)
+        {
+            return Open(human, taste).Count > 0;
+        }
+
+        // humanFaction null (a caller that does not know the human deck, such as Offers): every Versus variant
+        // counts; an install with versus=auto holds a pool for each faction, so what a taste offers is the same.
+        private List<DeckSpec> Open(string human, Func<DeckSpec, bool> taste, string humanFaction = null)
+        {
+            return m_Decks.Where(deck => !Owned(deck, human) && deck.Name != m_Last && m_Layers.Shares.ContainsKey(deck.Kind ?? "") &&
+                                         (m_AiDecks == null || m_AiDecks.Contains(deck.Name)) && (taste == null || taste(deck)) &&
+                                         (humanFaction == null || deck.Versus == null || deck.Versus == humanFaction)).ToList();
         }
 
         private static bool Owned(DeckSpec deck, string human)

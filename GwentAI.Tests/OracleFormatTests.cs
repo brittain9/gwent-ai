@@ -5,7 +5,9 @@ using Xunit;
 
 namespace GwentAI.Tests
 {
-    // The oracle files' text (OracleFormat): each record has a golden line.
+    // The oracle files' text (engine port plan section 3.3 and its "K
+    // decided" addendum): the Rust harness writes the same bytes, so each
+    // record has a golden line.
     public class OracleFormatTests
     {
         [Fact]
@@ -56,8 +58,8 @@ namespace GwentAI.Tests
             Assert.Equal(new[] { 0, 1, 0, 3, 1 }, OracleFormat.ShareGroups(new List<object> { a, b, a, new object(), b }));
         }
 
-        // The rand-sm draw, computed independently from its definition
-        // (SplitMix64.Pick) in Python.
+        // The rand-sm draw, computed independently from its definition (the
+        // memo's addendum) in Python.
         [Theory]
         [InlineData(1010000, 0, 0, 1000, 379)]
         [InlineData(1010000, 1, 0, 1000, 154)]

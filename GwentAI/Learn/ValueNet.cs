@@ -33,7 +33,7 @@ namespace GwentAI.Learn
     // The file the AI embeds has the static columns of its template table
     // (the client's card stats) zeroed; Complete fills them when the net is
     // loaded for play.
-    public sealed class ValueNet : IRoundEvaluator
+    public sealed partial class ValueNet : IRoundEvaluator
     {
         public const int Magic = ValueModel.Magic; // "GVN1"
         public const int FileVersion = ValueModel.FileVersion;
@@ -283,6 +283,8 @@ namespace GwentAI.Learn
             private readonly double[] m_GlobalMean, m_GlobalScale;
             private readonly double[] m_W1, m_B1, m_W2, m_B2, m_WOut, m_BOut;
             private readonly double[] m_Zones, m_DynamicSums, m_X, m_A1, m_A2;
+            // DenseLayer.Forward's scratch for the largest layer input.
+            private readonly int[] m_Blocks;
             private readonly double[] m_Out = new double[Outputs];
 
             internal Member(BinaryReader reader)
@@ -310,19 +312,19 @@ namespace GwentAI.Learn
                         m_Index[template] = v;
                     }
                 }
-                float[] templateInputs = Read(reader, m_Vocab * m_TemplateInputs);
-                float[] projections = Read(reader, zones * m_TemplateInputs * m_Hidden);
-                float[] zoneBias = Read(reader, zones * m_Hidden);
-                m_Dynamic = Widen(Read(reader, zones * DynamicCount * m_Hidden));
-                m_GlobalMean = Widen(Read(reader, globals));
-                m_GlobalScale = Widen(Read(reader, globals));
+                float[] templateInputs = DenseLayer.ReadWeights(reader, m_Vocab * m_TemplateInputs);
+                float[] projections = DenseLayer.ReadWeights(reader, zones * m_TemplateInputs * m_Hidden);
+                float[] zoneBias = DenseLayer.ReadWeights(reader, zones * m_Hidden);
+                m_Dynamic = Widen(DenseLayer.ReadWeights(reader, zones * DynamicCount * m_Hidden));
+                m_GlobalMean = Widen(DenseLayer.ReadWeights(reader, globals));
+                m_GlobalScale = Widen(DenseLayer.ReadWeights(reader, globals));
                 m_Input = zones * m_Hidden + globals;
-                m_W1 = Widen(Read(reader, m_H1 * m_Input));
-                m_B1 = Widen(Read(reader, m_H1));
-                m_W2 = Widen(Read(reader, m_H2 * m_H1));
-                m_B2 = Widen(Read(reader, m_H2));
-                m_WOut = Widen(Read(reader, Outputs * m_H2));
-                m_BOut = Widen(Read(reader, Outputs));
+                m_W1 = Widen(DenseLayer.ReadWeights(reader, m_H1 * m_Input));
+                m_B1 = Widen(DenseLayer.ReadWeights(reader, m_H1));
+                m_W2 = Widen(DenseLayer.ReadWeights(reader, m_H2 * m_H1));
+                m_B2 = Widen(DenseLayer.ReadWeights(reader, m_H2));
+                m_WOut = Widen(DenseLayer.ReadWeights(reader, Outputs * m_H2));
+                m_BOut = Widen(DenseLayer.ReadWeights(reader, Outputs));
 
                 m_Templates = new double[zones * m_Vocab * m_Hidden];
                 for (int z = 0; z < zones; z++)
@@ -346,6 +348,7 @@ namespace GwentAI.Learn
                 m_X = new double[m_Input];
                 m_A1 = new double[m_H1];
                 m_A2 = new double[m_H2];
+                m_Blocks = new int[DenseLayer.BlocksFor(Math.Max(m_Input, Math.Max(m_H1, m_H2)))];
             }
 
             // A member on the weights of another, which stay shared: its own buffers.
@@ -373,21 +376,12 @@ namespace GwentAI.Learn
                 m_X = new double[m_Input];
                 m_A1 = new double[m_H1];
                 m_A2 = new double[m_H2];
+                m_Blocks = new int[DenseLayer.BlocksFor(Math.Max(m_Input, Math.Max(m_H1, m_H2)))];
             }
 
             internal Member Fresh()
             {
                 return new Member(this);
-            }
-
-            private static float[] Read(BinaryReader reader, int count)
-            {
-                float[] values = new float[count];
-                for (int i = 0; i < count; i++)
-                {
-                    values[i] = reader.ReadSingle();
-                }
-                return values;
             }
 
             private static double[] Widen(float[] values)
@@ -461,40 +455,10 @@ namespace GwentAI.Learn
                 {
                     m_X[m_Zones.Length + i] = (globals[i] - m_GlobalMean[i]) * m_GlobalScale[i];
                 }
-                Dense(m_W1, m_B1, m_X, m_A1, true);
-                Dense(m_W2, m_B2, m_A1, m_A2, true);
-                Dense(m_WOut, m_BOut, m_A2, m_Out, false);
+                DenseLayer.Forward(m_W1, m_B1, m_X, m_A1, true, m_Blocks);
+                DenseLayer.Forward(m_W2, m_B2, m_A1, m_A2, true, m_Blocks);
+                DenseLayer.Forward(m_WOut, m_BOut, m_A2, m_Out, false, m_Blocks);
                 return m_Out;
-            }
-        }
-
-        // y = W x + b, W row-major [y][x]; ReLU when asked.
-        internal static void Dense(double[] weights, double[] bias, double[] x, double[] y, bool relu)
-        {
-            int n = x.Length;
-            int blocked = n & ~3;
-            for (int o = 0; o < y.Length; o++)
-            {
-                // Four partial sums: Mono's JIT keeps them in registers and
-                // the multiplies overlap. The order of additions is fixed,
-                // so results do not depend on the machine.
-                double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-                int row = o * n;
-                int i = 0;
-                for (; i < blocked; i += 4)
-                {
-                    int w = row + i;
-                    s0 += weights[w] * x[i];
-                    s1 += weights[w + 1] * x[i + 1];
-                    s2 += weights[w + 2] * x[i + 2];
-                    s3 += weights[w + 3] * x[i + 3];
-                }
-                for (; i < n; i++)
-                {
-                    s0 += weights[row + i] * x[i];
-                }
-                double sum = bias[o] + ((s0 + s1) + (s2 + s3));
-                y[o] = relu && sum < 0 ? 0 : sum;
             }
         }
     }

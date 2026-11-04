@@ -24,9 +24,9 @@ namespace GwentAI.Search
     // - Answers: an answer card's weight also depends on
     //   whether the observer's board holds a threat, and its target is the
     //   observer's tallest unit or highest row (Rollout.Answer; not fitted).
-    public static class OpponentStyle
+    public static partial class OpponentStyle
     {
-        public sealed class Fit
+        public sealed partial class Fit
         {
             private readonly double[] m_HoldGold, m_HoldSilver, m_Pass, m_LastCards, m_LastCardsAnswers;
             private readonly double[,] m_Play, m_PlayAnswers;

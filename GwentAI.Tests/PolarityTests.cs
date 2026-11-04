@@ -14,20 +14,20 @@ namespace GwentAI.Tests
 
         private const int ViperWitcher = 200124, TuirseachHunter = 152304, Swallow = 113310, Mandrake = 200223, VicovaroNovice = 122403;
 
-        [Fact]
+        [CardRolesFact]
         public void DamageThatMayHitEitherSideAimsAtTheOpponent()
         {
             Assert.Equal(-1, CardRoles.Polarity(ViperWitcher));
             Assert.Equal(-1, CardRoles.Polarity(TuirseachHunter));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void ABoostThatMayHitEitherSideAimsAtItsOwnSide()
         {
             Assert.Equal(1, CardRoles.Polarity(Swallow));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void AModalCardOrOneWithoutSuchATargetFavoursNoSide()
         {
             Assert.Equal(0, CardRoles.Polarity(Mandrake));

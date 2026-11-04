@@ -10,7 +10,7 @@ namespace GwentAI.Search
     // keep the logistic evaluator.
     // The round index decides, not the crowns: a drawn round 1 gives 1-1 at
     // a round-2 start.
-    public class RoundGateEvaluator : IRoundEvaluator
+    public partial class RoundGateEvaluator : IRoundEvaluator
     {
         private readonly IRoundEvaluator m_Linear;
         private readonly IRoundEvaluator m_Net;

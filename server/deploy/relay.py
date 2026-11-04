@@ -1336,7 +1336,7 @@ async def handler(ws):
         log.info("First client disconnected")
         return
 
-    # ── Second client — we orchestrate the session ──────────────────────────
+    # ── Second client — we coordinate the session ──────────────────────────
     ws1 = partner   # first to connect  (will be Player 1 / host)
     ws2 = ws        # second to connect (will be Player 2 / client)
 

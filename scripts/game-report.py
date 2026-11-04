@@ -11,7 +11,11 @@ Every Practice game against the AI is recorded as one JSON file
 - the AI's search statistics and timings for each of its decisions, and the
   attacks on units in the game;
 - the AI's build id and search settings, and the number of search workers;
-- the start time in UTC (the file name is the same time and the seed).
+- the start time in UTC (the file name is the same time and the seed);
+- with coach mode on (the client integration), a `coach` object: the coach's
+  view of each of your decisions (its best step and yours, their chances, the
+  hints it showed) and the game's summary; such a game is coached, not your
+  own play, and the list below marks it.
 
 No account or login name is in it. A decision the AI searched in its own
 process when its search workers were unavailable names the reason in
@@ -57,6 +61,7 @@ def summary(path):
     return (
         f"{path.name}  {game.get('started', '')[:16]} UTC  you: {decks[human].get('faction')}"
         f"  AI: {decks[ai].get('faction')}  rounds {scores}  {result}"
+        + ("  (coached)" if game.get("coach") else "")
     )
 
 
@@ -71,6 +76,14 @@ def packed(path):
     for decision in game.get("ai_decisions") or []:
         if isinstance(decision, dict) and isinstance(decision.get("Source"), str):
             decision["Source"] = decision["Source"].split(":", 1)[0]
+    # The coach's error and sources can hold a path the same way.
+    coach = game.get("coach")
+    if isinstance(coach, dict):
+        if isinstance(coach.get("error"), str):
+            coach["error"] = coach["error"].split(":", 1)[0]
+        for decision in coach.get("decisions") or []:
+            if isinstance(decision, dict) and isinstance(decision.get("source"), str):
+                decision["source"] = decision["source"].split(":", 1)[0]
     return game
 
 

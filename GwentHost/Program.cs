@@ -28,8 +28,8 @@ namespace GwentHost
     //   mono -O=-float32 dist/host/GwentHost.exe --client DIR --loader DIR --self-test NAME [--out DIR]
     //
     // runs one of the host's patch checks (SelfTest.cs: ushort-indexof,
-    // engine-pack) and exits 0 if it passes, or writes one of the reference
-    // tables of the client's rules (OracleDumps.cs: loader-dump, enum-dump,
+    // engine-pack) and exits 0 if it passes, or writes one of the native
+    // engine's reference tables (OracleDumps.cs: loader-dump, enum-dump,
     // cardpower-dump) into DIR (default .runtime/engine/oracle).
     //
     // On .NET (GwentHost.Core):

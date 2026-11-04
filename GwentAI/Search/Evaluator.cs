@@ -24,7 +24,7 @@ namespace GwentAI.Search
     // The model is logistic, one per round state, fitted offline on self-play games.
     // Points scored in a round count only through who won it: a large win
     // is worth no more than a narrow one.
-    public class Evaluator : IRoundEvaluator
+    public partial class Evaluator : IRoundEvaluator
     {
         // The features, each from the seat's side (seat minus opponent).
         public static readonly string[] Names =

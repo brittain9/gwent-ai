@@ -103,7 +103,7 @@ namespace GwentAI.Search
             if (chosen != result.Action.Key)
             {
                 Player seat = live.PlayerManager.GetPlayer(observer);
-                List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays);
+                List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots);
                 Actions.RemoveEarlyPass(legal, seat, m_Settings);
                 RootChoice.Promote(result, result.Root.FindIndex(stat => stat.Key == chosen), request, seat, m_Settings, legal);
             }

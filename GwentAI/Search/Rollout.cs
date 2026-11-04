@@ -13,7 +13,7 @@ namespace GwentAI.Search
     // makes every simulated round a full dump of both hands; passing at
     // random loses rounds for nothing (Majer 2024 saw both make rollouts
     // misleading).
-    public class Rollout
+    public partial class Rollout
     {
         private readonly Random m_Random;
         public const double DefaultPassWhenAhead = 0.15;
@@ -51,6 +51,10 @@ namespace GwentAI.Search
         // passes, and which tier it plays); after the observer passed, it
         // keeps the rules below. The observer's own play never changes.
         public bool OpponentStyle;
+        // Belief.ArmedFaceDown (:fda): the samples' face-down cards are armed,
+        // so the match-point pass (MatchPoint.PassWins) waits while the
+        // mover's opponent has a board card the mover cannot see.
+        public bool ArmedFaceDown;
         // With OpponentStyle: the opponent seat's answer cards (removal,
         // weather) weigh by whether the observer's board holds a threat, and
         // aim at the observer's tallest unit or highest row (Answer).
@@ -219,9 +223,11 @@ namespace GwentAI.Search
             long playable = PhaseClock.Start();
             List<Card> cards = Actions.PlayableCards(request, player, out bool canPass);
             PhaseClock.Stop(Phase.RolloutPlayable, playable);
-            // Exact: no play beats a certain match win, with or without the net.
+            // Exact: no play beats a certain match win, with or without the net
+            // (with ArmedFaceDown, not while the opponent has a face-down card).
             if (canPass && cards.Count > 0 && MatchPoint.PassWins(player.CurrentScore - player.OpponentScore, player.Crowns,
-                    player.CurrentGameController.RoundManager.CurrentRoundIndex, player.OpponentPlayer.HasPassed))
+                    player.CurrentGameController.RoundManager.CurrentRoundIndex, player.OpponentPlayer.HasPassed,
+                    ArmedFaceDown && Ismcts.OpponentFaceDown(player.CurrentGameController, player.Id)))
             {
                 return Actions.Pass(player);
             }

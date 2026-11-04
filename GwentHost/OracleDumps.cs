@@ -10,8 +10,8 @@ using GwentGameplay;
 
 namespace GwentHost
 {
-    // Reference tables of the client's rules (its enums, its card power
-    // arithmetic and its graph loader), read from the client's own
+    // Reference tables for the native engine port (the search design,
+    // rows S, A and the loader of section 2.7), read from the client's own
     // compiled code in this runtime:
     //
     //   mono -O=-float32 dist/host/GwentHost.exe --client DIR --loader DIR --self-test loader-dump [--out DIR]
@@ -22,11 +22,12 @@ namespace GwentHost
     // .runtime/engine/oracle under the current directory; runtime is mono or
     // coreclr) and exits 0. The first lines start with "#": the runtime and
     // the build. Every other line is "\n"-terminated ASCII, numbers in
-    // invariant decimal. Each dump's format is given above its code.
+    // invariant decimal. The formats are in the memo's section 3 addendum
+    // ("K decided").
     internal static class OracleDumps
     {
         public static readonly string[] Names = { "loader-dump", "enum-dump", "cardpower-dump" };
-        // The namespaces whose enums the dump lists.
+        // The namespaces whose enums the port declares (the loader inventory: 74 files).
         private static readonly string[] EnumNamespaces = { "GwentGameplay", "GwentGameplay.Settings", "GwentCore" };
         public const int ExpectedEnums = 74;
 
@@ -153,7 +154,7 @@ namespace GwentHost
 
         // --- cardpower-dump ----------------------------------------------
         //
-        // CardPower.MultiplyValue(value, factor) (computed as
+        // CardPower.MultiplyValue(value, factor) (memo section 1.3 item 2:
         // floor((float)v * ((float)f / 100f))), the client's own private
         // method, called on this runtime over values -10,000 to 10,000 and
         // factors -1,000 to 1,000:
@@ -205,7 +206,7 @@ namespace GwentHost
                     multiplesOf25Mismatched += mismatches > 0 ? 1 : 0;
                 }
             }
-            // The claim checked: every multiple of 25 is the exact rational.
+            // The memo's claim: every multiple of 25 is the exact rational.
             Console.WriteLine($"cardpower-dump: {multiplesOf25Mismatched} factors that are multiples of 25 differ from the exact floor");
             return multiplesOf25Mismatched == 0 ? 0 : 1;
         }

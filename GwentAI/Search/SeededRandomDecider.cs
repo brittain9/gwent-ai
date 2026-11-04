@@ -3,8 +3,8 @@ using GwentGameplay;
 
 namespace GwentAI.Search
 {
-    // The `rand-sm` agent: seeded choices that depend only on the seed, the
-    // seat, the decision count and the legal list. Each step is
+    // The `rand-sm` agent (engine port plan section 3.4, level 3(a)): the
+    // same seeded choices on the host and on the native engine. Each step is
     // legal[SplitMix64.Pick(seed, seat, decision, n)] over Actions.Legal with
     // grouped plays off, in list order, where decision counts this seat's
     // steps from 0 (every step of a multi-step answer and every mulligan

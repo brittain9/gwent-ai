@@ -33,23 +33,25 @@ every simulated game, so the AI plays by the real rules.
     rates highly, until the simulations show otherwise.
 - **Learn** (`GwentAI/Learn`): the policy network and its encoders. The
   network reads a position (cards in hand, on the board, in the graveyards)
-  and gives each legal play a prior probability. It is fitted offline on
-  self-play games. The card statistics it needs come from your client
+  and gives each legal play a prior probability. Its scores guide exploration rather than replace the search. The card statistics it needs come from your client
   (`PolicyModel.cs`).
 - **Sim** (`GwentAI/Sim`): the glue to the engine: moves as text, game
   replay, and patches that make the engine safe to copy and run many times.
 - **Practice** (`GwentAI/Practice`): the Practice seat. It deals the AI a
   deck from the roster, answers each request of the game with a search,
   sends the search to the worker processes, and records each game
-  (`scripts/game-report.py` lists and packs the records).
+  (`scripts/game-report.py` lists and packs the records). This directory
+  also contains difficulty budgets, deck modes, coaching, personalities,
+  rivals, the settings page and Arena drafting.
 
 ## The workers
 
 `GwentHost --search-worker` runs searches for the game: `run-local.sh`
 starts several, and each searches its own tree of the same position. The
 mod merges their results (*root parallelization*), so more cores give more
-simulations in the same think time. If the workers stop, the mod searches
-alone.
+simulations in the same think time. If the workers stop, the mod can search
+alone. Coaching requires workers. The downloadable workers use the
+managed client engine; throughput depends on the runtime and hardware.
 
 ## scripts/
 

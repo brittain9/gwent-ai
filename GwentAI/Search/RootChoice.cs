@@ -7,7 +7,7 @@ namespace GwentAI.Search
 {
     // Changing the step a finished search chose (the economy tie-break, the
     // second look).
-    public static class RootChoice
+    public static partial class RootChoice
     {
         // Moves the root step at index to the front of the result's root and
         // makes it the chosen step. A card that only picks the card (a
@@ -26,7 +26,7 @@ namespace GwentAI.Search
                 result.NextRoot = chosen.Children;
                 RootStat next = chosen.Children?.FirstOrDefault();
                 result.Next = next == null ? null
-                    : Actions.Legal(request, seat, new List<string> { chosen.Key }, settings.GroupPlays).Find(action => action.Key == next.Key);
+                    : Actions.Legal(request, seat, new List<string> { chosen.Key }, settings.GroupPlays, neighbourSlots: settings.NeighbourSlots).Find(action => action.Key == next.Key);
             }
         }
 

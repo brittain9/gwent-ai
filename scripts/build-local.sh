@@ -8,6 +8,8 @@
 # GWENT_WORKER_RUNTIME=coreclr runs workers on it, and on Windows it is the
 # only worker host (GwentHost.exe refuses .NET Framework's float rounding:
 # GwentHost/Program.cs). Not on macOS (x86_64 float semantics under Mono).
+# A failed GwentHost.Core build fails the script, because the build leaves a
+# dist/host-core without GwentHost.Core.dll that a freeze would copy.
 # Tools: distribution packages, or copies you placed in .local
 # (MinGW in .local/tools, nginx source in .local/nginx-*).
 set -euo pipefail
@@ -46,12 +48,13 @@ fi
 if [[ "$(uname -s)" =~ ^(Linux|MINGW|MSYS|CYGWIN) ]] && dotnet --list-runtimes | grep -q '^Microsoft.NETCore.App 10\.'; then
   # The first build restores HarmonyX and System.Security.Permissions from
   # NuGet (network once). Same GwentAI.dll and stamp as dist/host. Without
-  # it the workers run on Mono (local_session.py compares the GwentAI.dll).
-  if dotnet build GwentHost.Core/GwentHost.Core.csproj -c Release; then
-    cp dist/host/build.json dist/host-core/build.json
-  else
-    echo 'build-local: GwentHost.Core did not build; search workers will run on Mono' >&2
+  # .NET 10 this block is skipped and the workers run on Mono
+  # (local_session.py compares the GwentAI.dll).
+  if ! dotnet build GwentHost.Core/GwentHost.Core.csproj -c Release; then
+    echo 'build-local: GwentHost.Core did not build; fix it (a freeze refuses its hollow dist/host-core)' >&2
+    exit 1
   fi
+  cp dist/host/build.json dist/host-core/build.json
 fi
 # Keep each frozen host with its matching local card data.
 for host_dir in dist/host dist/host-core; do

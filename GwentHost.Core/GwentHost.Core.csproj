@@ -31,7 +31,11 @@
     <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../GwentHost/Program.cs;../GwentHost/HostPatches.cs;../GwentHost/EnginePatches.cs;../GwentHost/RngPatches.cs;../GwentHost/EnginePack.cs;../GwentHost/FilterMemo.cs;../GwentHost/EventPatches.cs;../GwentHost/EnginePackSelfTest.cs;../GwentHost/ClientAssets.cs;../GwentHost/DeckCheck.cs;../GwentHost/UnitySort.cs;../GwentHost/SelfTest.cs;../GwentHost/OracleDumps.cs" />
+    <!-- Every source file of GwentHost, the way GwentHost.csproj compiles its own folder
+         (the default *.cs glob). A hand-kept list let this project fall behind twice
+         (623656a3, FaceDownSelfTest.cs in ed4c9ec3): a file missing here breaks this build,
+         and build-local.sh then leaves no dist/host-core. -->
+    <Compile Include="../GwentHost/*.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The engine compiles against the client's assemblies and loads from

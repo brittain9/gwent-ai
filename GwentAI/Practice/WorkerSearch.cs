@@ -50,10 +50,14 @@ namespace GwentAI.Practice
             public int Port;
             public TcpClient Client;
             public StreamWriter Out;
-            // The setups this connection has sent, for the current game.
-            public readonly HashSet<string> Contexts = new HashSet<string>();
+            // The setups this connection has sent for the current game, by
+            // context, with the WorkerSearch that sent each: a search from
+            // another (another belief) sends its own.
+            public readonly Dictionary<string, WorkerSearch> Contexts = new Dictionary<string, WorkerSearch>();
             public string Game;
             public bool Failed;
+            // Its failure is in the log; cleared when it connects.
+            public bool FailureLogged;
             // The search in flight and its answers.
             public int Id;
             public WorkerMessage Ready, Progress, Checkpoint, Done, Error;
@@ -70,7 +74,9 @@ namespace GwentAI.Practice
         private readonly Action<string> m_Log;
         private readonly Ismcts m_Local;
         private IDictionary<ushort, int> m_Remembered;
-        private int m_NextId;
+        // Search ids, unique in the process: the connections are shared, so
+        // a late answer from one WorkerSearch's search never matches another's.
+        private static int s_NextId;
         // Fingerprint mismatches already reported, by worker and game.
         private readonly HashSet<string> m_Reported = new HashSet<string>();
 
@@ -98,6 +104,19 @@ namespace GwentAI.Practice
         // the main thread and searches on another); null: all moves so far.
         public int? MoveCount;
         public bool Deterministic => m_Settings.IsDeterministic();
+        // A search that must give the workers back at once (the coach,
+        // PracticeCoach): asked while the coordinator waits for the workers;
+        // true stops them, and the result holds the roots they reported by
+        // then. Such a search never runs in this process, and it returns only
+        // once every worker it reached has reported its last roots, or
+        // DoneGraceMs after the stop (AwaitYield). Null (every other search):
+        // no change.
+        public Func<bool> Abort;
+
+        private bool Aborted => Abort != null && Abort();
+        // With Abort set: the workers the search in flight reached, and its id.
+        private List<Worker> m_Yielding;
+        private int m_YieldingId;
 
         public static List<string> Endpoints()
         {
@@ -143,7 +162,7 @@ namespace GwentAI.Practice
         public SearchResult Search(GameController live, EPlayerId observer, ARequestAction request, List<GameAction> prefix, int seed, int iterations = 0)
         {
             // A match-winning pass needs no workers.
-            SearchResult passWin = Ismcts.RootPassWin(m_Settings, live, observer, request, prefix);
+            SearchResult passWin = Ismcts.RootPassWin(m_Settings, live, observer, request, prefix, m_Belief != null && m_Belief.ArmedFaceDown);
             if (passWin != null)
             {
                 return passWin;
@@ -174,6 +193,10 @@ namespace GwentAI.Practice
             {
                 throw new InvalidOperationException($"A work-budget search needs all its workers and cannot run in this process: {reason}");
             }
+            if (Abort != null)
+            {
+                throw new OperationCanceledException("A search that yields its workers does not run in this process: " + reason);
+            }
             m_Log($"Search workers unavailable ({reason}); searching in this process");
             SearchResult local = m_Local.Search(live, observer, request, prefix, seed, iterations);
             local.Source = "local: " + reason;
@@ -187,7 +210,52 @@ namespace GwentAI.Practice
         {
             lock (s_Searching)
             {
-                return RemoteLocked(game, live, observer, request, prefix, seed, iterations, out reason, look, rootKeys);
+                if (Abort == null)
+                {
+                    return RemoteLocked(game, live, observer, request, prefix, seed, iterations, out reason, look, rootKeys);
+                }
+                try
+                {
+                    return RemoteLocked(game, live, observer, request, prefix, seed, iterations, out reason, look, rootKeys);
+                }
+                finally
+                {
+                    AwaitYield();
+                }
+            }
+        }
+
+        // The yielding search's hand-back (Abort set), still holding the
+        // search lock: every worker it reached and that has not reported its
+        // end is told to stop, and the next search may send to the workers
+        // only once each has reported, or DoneGraceMs after this. A worker
+        // still on this search would read the next search's lines only when
+        // it ends, and that search would start late on it.
+        private void AwaitYield()
+        {
+            List<Worker> sent = m_Yielding;
+            m_Yielding = null;
+            if (sent == null)
+            {
+                return;
+            }
+            Func<Worker, bool> running = worker => worker.Id == m_YieldingId && worker.Done == null && worker.Error == null && !worker.Failed;
+            List<Worker> stop;
+            lock (s_Sync)
+            {
+                stop = sent.Where(running).ToList();
+            }
+            foreach (Worker worker in stop)
+            {
+                Send(worker, new WorkerMessage { Type = WorkerMessage.Stop, Id = m_YieldingId });
+            }
+            Stopwatch clock = Stopwatch.StartNew();
+            lock (s_Sync)
+            {
+                while (sent.Any(running) && clock.ElapsedMilliseconds < DoneGraceMs)
+                {
+                    Monitor.Wait(s_Sync, 50);
+                }
             }
         }
 
@@ -237,10 +305,10 @@ namespace GwentAI.Practice
             ERequestType type = request.GetRequestType();
             Player seat = live.PlayerManager.GetPlayer(observer);
             List<string> keys = prefix.Select(step => step.Key).ToList();
-            string fingerprint = Fingerprint.Of(live, observer, request, keys, m_Settings.GroupPlays);
+            string fingerprint = Fingerprint.Of(live, observer, request, keys, m_Settings.GroupPlays, m_Settings.NeighbourSlots);
             string hidden = Fingerprint.Hidden(live, m_Settings);
             string context = game.Id + "/" + observer;
-            int id = ++m_NextId;
+            int id = ++s_NextId;
             int[] seeds = TreeSeeds(m_Settings, seed, m_Workers.Count);
             double extend = Math.Max(1, plan.Extend);
             List<string> moves = game.MoveTexts();
@@ -267,8 +335,9 @@ namespace GwentAI.Practice
                     worker.Game = game.Id;
                     worker.Contexts.Clear();
                 }
-                if (worker.Contexts.Add(context))
+                if (!worker.Contexts.TryGetValue(context, out WorkerSearch sender) || sender != this)
                 {
+                    worker.Contexts[context] = this;
                     Send(worker, new WorkerMessage
                     {
                         Type = WorkerMessage.Setup, Context = context, Seed = game.Seed, Starting = game.Starting, P1 = game.P1, P2 = game.P2,
@@ -280,7 +349,7 @@ namespace GwentAI.Practice
                     Type = WorkerMessage.Search, Id = id, Context = context, Moves = moves, Request = type.ToString(), Prefix = keys,
                     Remembered = WorkerMessage.RememberedList(m_Remembered), SearchSeed = seeds[index],
                     Iterations = (int)Math.Min(int.MaxValue, (iterations > 0 ? iterations : plan.Iterations) * Math.Ceiling(extend)),
-                    TimeBudgetMs = (int)(plan.TimeBudgetMs * extend), Fingerprint = fingerprint, Hidden = hidden,
+                    TimeBudgetMs = (int)(plan.TimeBudgetMs * extend), Fingerprint = fingerprint, Hidden = hidden, Draws = live.RandomGenerator.NumTimesCalledSinceCreation,
                     CheckpointUnits = checkpointed ? WorkCheckpoints.Spacing(Ismcts.WorkBudget(plan, type)) : 0,
                     RootKeys = rootKeys?.ToList(),
                 });
@@ -288,6 +357,11 @@ namespace GwentAI.Practice
                 {
                     sent.Add(worker);
                 }
+            }
+            if (Abort != null)
+            {
+                m_Yielding = sent;
+                m_YieldingId = id;
             }
             if (sent.Count == 0)
             {
@@ -303,7 +377,7 @@ namespace GwentAI.Practice
             long deadline = clock.ElapsedMilliseconds + ReadyGraceMs;
             lock (s_Sync)
             {
-                while (sent.Any(worker => worker.Ready == null && worker.Error == null && !worker.Failed) && clock.ElapsedMilliseconds < deadline)
+                while (sent.Any(worker => worker.Ready == null && worker.Error == null && !worker.Failed) && clock.ElapsedMilliseconds < deadline && !Aborted)
                 {
                     Monitor.Wait(s_Sync, 50);
                 }
@@ -332,7 +406,10 @@ namespace GwentAI.Practice
                 }
                 else if (!worker.Failed)
                 {
-                    m_Log($"Search worker {worker.Name} did not reach the position within {ReadyGraceMs} ms");
+                    if (!Aborted)
+                    {
+                        m_Log($"Search worker {worker.Name} did not reach the position within {ReadyGraceMs} ms");
+                    }
                     Send(worker, new WorkerMessage { Type = WorkerMessage.Stop, Id = id });
                 }
             }
@@ -348,6 +425,7 @@ namespace GwentAI.Practice
             }
             // The stopping rule on the summed roots; its budget share counts
             // every active worker's iterations against K budgets.
+            EarlyStopNote early = null;
             Ismcts.Budget(plan, type, out int budgetMs, out int iterationBudget);
             if (iterations > 0)
             {
@@ -363,7 +441,7 @@ namespace GwentAI.Practice
             }
             else
             {
-                AwaitStop(plan, type, active, id, clock, budgetMs, iterationBudget, extend, deterministic);
+                early = AwaitStop(plan, type, active, id, clock, budgetMs, iterationBudget, extend, deterministic);
             }
             List<WorkerMessage> finals;
             lock (s_Sync)
@@ -388,17 +466,20 @@ namespace GwentAI.Practice
             {
                 m_Log($"Search worker {worker.Name}: {worker.Error.Message}");
             }
-            return Merge(finals, active.Count, seat, request, keys, clock, out reason);
+            return Merge(finals, active.Count, seat, request, keys, clock, early, out reason);
         }
 
         // The clocked and the fixed-iteration search: the coordinator applies
         // the stopping rule to the roots the workers report as they go, and
         // tells them to stop. A deterministic search (no clock, no extension)
         // is never stopped early. Returns when every worker is done or the
-        // wait is over; what is missing is read from the workers after.
-        private void AwaitStop(SearchSettings plan, ERequestType type, List<Worker> active, int id, Stopwatch clock, int budgetMs, int iterationBudget,
+        // wait is over; what is missing is read from the workers after. The
+        // result is the first look at which the early stop found the decision settled
+        // (SearchSettings.EarlyStop stops there, EarlyStopShadow only notes it), else null.
+        private EarlyStopNote AwaitStop(SearchSettings plan, ERequestType type, List<Worker> active, int id, Stopwatch clock, int budgetMs, int iterationBudget,
                                  double extend, bool deterministic)
         {
+            EarlyStopNote early = null;
             bool stopSent = deterministic;
             long stopAt = 0;
             long waitUntil = clock.ElapsedMilliseconds + (deterministic ? DeterministicWaitMs : (long)(Math.Max(budgetMs, 1) * extend * 2) + ReadyGraceMs + DoneGraceMs);
@@ -419,7 +500,12 @@ namespace GwentAI.Practice
                 {
                     long done = latest.Sum(report => (long)report.Iterations);
                     double used = Math.Max(done / ((double)Math.Max(1, iterationBudget) * active.Count), budgetMs > 0 ? now / (double)budgetMs : 0);
-                    if (!Ismcts.Continue(plan, type, used, () => Ismcts.Rank(latest.Select(report => RootReport.ToStats(report.Roots)))))
+                    // The summed roots of every worker's latest report, once for both rules.
+                    List<RootStat> summed = null;
+                    Func<List<RootStat>> ranked = () => summed ?? (summed = Ismcts.Rank(latest.Select(report => RootReport.ToStats(report.Roots))));
+                    // Aborted last: an AI search (no Abort) stops on the two rules alone.
+                    if (EarlyStopRule.Look(plan.EarlyStop, plan.EarlyStopShadow, plan.TimeBudgetMs, plan.WorkBudgetMs, plan.Extend, type == ERequestType.Mulligan,
+                                           used, now, ranked, SearchSettings.Material, SearchSettings.Confidence, ref early) || !Ismcts.Continue(plan, type, used, ranked) || Aborted)
                     {
                         foreach (Worker worker in active.Where(worker => worker.Done == null && !worker.Failed))
                         {
@@ -438,6 +524,7 @@ namespace GwentAI.Practice
                     break;
                 }
             }
+            return early;
         }
 
         // The work-budget search: the workers report at their checkpoints and
@@ -502,11 +589,11 @@ namespace GwentAI.Practice
         // most visited step is not legal here: the caller then searches in
         // this process.
         private SearchResult Merge(List<WorkerMessage> finals, int active, Player seat, ARequestAction request, List<string> keys, Stopwatch clock,
-                                   out string reason)
+                                   EarlyStopNote early, out string reason)
         {
             List<RootStat> ranked = Ismcts.Rank(finals.Select(report => RootReport.ToStats(report.Roots)));
             string tieBreak = Ismcts.BreakTie(ranked, request.GetRequestType(), m_Settings);
-            List<GameAction> legal = Actions.Legal(request, seat, keys, m_Settings.GroupPlays);
+            List<GameAction> legal = Actions.Legal(request, seat, keys, m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots);
             if (ranked.Count == 0)
             {
                 reason = $"no simulated game reached the {request.GetRequestType()} request on any worker ({legal.Count} legal steps)";
@@ -526,34 +613,32 @@ namespace GwentAI.Practice
                     return RootReport.ToStats(root?.Children);
                 }));
             }
-            SearchResult result = new SearchResult
-            {
-                Iterations = finals.Sum(report => report.Iterations),
-                Unfinished = finals.Sum(report => report.Unfinished),
-                Evaluated = finals.Sum(report => report.Evaluated),
-                CloneMs = finals.Sum(report => report.CloneMs),
-                DeterminizeMs = finals.Sum(report => report.DeterminizeMs),
-                RunMs = finals.Sum(report => report.RunMs),
-                DecideMs = finals.Sum(report => report.DecideMs),
-                Updates = finals.Sum(report => report.Updates),
-                Work = WorkTally.Sum(finals.Select(report => report.Work)),
-                ShownMismatches = finals.Sum(report => report.ShownMismatches),
-                Stall = finals.Select(report => report.Stall).FirstOrDefault(stall => stall != null),
-                Root = ranked,
-                Source = $"workers {finals.Count(report => report.Type == WorkerMessage.Done)}/{active}/{m_Workers.Count} {clock.ElapsedMilliseconds} ms" +
-                         (m_Settings.Oracle ? " oracle" : "") + (m_Settings.HandOracle ? " hand oracle" : ""),
-                Action = action,
-                TieBreak = tieBreak,
-            };
+            SearchResult result = WorkerMessage.Counts(finals);
+            result.Root = ranked;
+            result.Source = $"workers {finals.Count(report => report.Type == WorkerMessage.Done)}/{active}/{m_Workers.Count} {clock.ElapsedMilliseconds} ms" +
+                            (m_Settings.Oracle ? " oracle" : "") + (m_Settings.HandOracle ? " hand oracle" : "") + (m_Settings.ListOracle ? " list oracle" : "") +
+                            NativeShare(finals);
+            result.Action = action;
+            result.TieBreak = tieBreak;
+            result.EarlyStop = early;
             if (action.Move == null)
             {
                 result.NextRoot = ranked[0].Children;
                 RootStat next = result.NextRoot.FirstOrDefault();
                 List<string> taken = new List<string>(keys) { result.Action.Key };
-                result.Next = next == null ? null : Actions.Legal(request, seat, taken, m_Settings.GroupPlays).Find(candidate => candidate.Key == next.Key);
+                result.Next = next == null ? null : Actions.Legal(request, seat, taken, m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots).Find(candidate => candidate.Key == next.Key);
             }
             reason = null;
             return result;
+        }
+
+        // " native N/M" when any worker reports whether the engine searched it (workers with
+        // GWENT_NATIVE_WORKER=1): N of the M reports came from the engine, the rest from the
+        // managed worker that took the decision. Empty for workers without the flag, so
+        // their result text is the managed worker's.
+        public static string NativeShare(List<WorkerMessage> finals)
+        {
+            return finals.Any(report => report.Native != null) ? $" native {finals.Count(report => report.Native == true)}/{finals.Count}" : "";
         }
 
         // Closes every worker connection, so no reader thread is left blocked
@@ -590,8 +675,14 @@ namespace GwentAI.Practice
             {
                 return true;
             }
-            worker.Client?.Close();
-            worker.Client = null;
+            TcpClient old;
+            lock (s_Sync)
+            {
+                // Before the close, so its reader sees a connection this side closed.
+                old = worker.Client;
+                worker.Client = null;
+            }
+            old?.Close();
             worker.Game = null;
             worker.Contexts.Clear();
             TcpClient client = new TcpClient();
@@ -601,18 +692,21 @@ namespace GwentAI.Practice
                 if (!pending.AsyncWaitHandle.WaitOne(ConnectTimeoutMs, false))
                 {
                     client.Close();
+                    LogFailure(worker, $"could not connect: no answer in {ConnectTimeoutMs} ms");
                     return false;
                 }
                 client.EndConnect(pending);
                 client.NoDelay = true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 client.Close();
+                LogFailure(worker, "could not connect: " + ex.Message);
                 return false;
             }
             NetworkStream stream = client.GetStream();
             worker.Client = client;
+            worker.FailureLogged = false;
             worker.Out = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             worker.Failed = false;
             StreamReader reader = new StreamReader(stream, Encoding.UTF8);
@@ -646,9 +740,19 @@ namespace GwentAI.Practice
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // The connection is gone; the next search reconnects.
+                // The connection is gone; the next search reconnects. A
+                // connection this side closed is no failure.
+                bool current;
+                lock (s_Sync)
+                {
+                    current = worker.Client == client;
+                }
+                if (current)
+                {
+                    LogFailure(worker, "connection lost: " + ex.Message);
+                }
             }
             lock (s_Sync)
             {
@@ -658,6 +762,21 @@ namespace GwentAI.Practice
                 }
                 Monitor.PulseAll(s_Sync);
             }
+        }
+
+        // Why a worker failed, once until it connects again, so a worker that
+        // stays down does not fill the log.
+        private void LogFailure(Worker worker, string what)
+        {
+            lock (s_Sync)
+            {
+                if (worker.FailureLogged)
+                {
+                    return;
+                }
+                worker.FailureLogged = true;
+            }
+            m_Log($"Search worker {worker.Name} {what}");
         }
 
         private void Send(Worker worker, WorkerMessage message)

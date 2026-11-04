@@ -39,6 +39,18 @@ namespace GwentAI.Search
         public const double Confidence = 2;
         public const double Material = 0.01;
         public const double BigMaterial = 0.04;
+        // Early stop (EarlyStopRule, :qs): on the clock, with the extension, a
+        // settled decision stops before the half-budget floor, from
+        // EarlyStopRule.From of the budget: the most visited step is won
+        // (lower bound at 0.97) or lost (upper bound at 0.03), or the
+        // contenders are tied within Material. Off: the first look is at half
+        // the budget. Without a clock (TimeBudgetMs 0) it does nothing.
+        public bool EarlyStop;
+        // Record only (`:qsr`): the same looks, and the first one that settles the decision is written
+        // to the record (EarlyStopNote, Stopped false) while the search runs on as without the flag. It
+        // measures what the early stop would have done to the same search: when it would have stopped
+        // and whether the step it would have played is the one the full search played.
+        public bool EarlyStopShadow;
         // A mulligan's budget (time and iterations) in plays' budgets. Its
         // steps differ by a few hundredths in winning chances, so at a
         // play's budget the same position draws different mulligans from
@@ -80,6 +92,14 @@ namespace GwentAI.Search
         // determinization, as in the fair search. A cheating reference that
         // tells hidden-hand costs from clairvoyance about draws (Oracle).
         public bool HandOracle;
+        // Sees the opponent's real hand and face-down cards (as HandOracle)
+        // and the opponent's real deck list: every determinization deals the
+        // true remaining list to the hidden deck cards in a fresh order, and
+        // the deck-list abilities read the real list. The deck order and
+        // the random generator stay sampled as in the fair search. A
+        // cheating reference that tells the list's worth from the order's
+        // and the generator's (Oracle) and from the hand's (HandOracle).
+        public bool ListOracle;
         // Scores a simulated game at the start of the round after the
         // searched one (see TwoRoundHorizon), instead of playing it to the
         // end: the linear Evaluator or the learned GwentAI.Learn.ValueNet.
@@ -132,6 +152,12 @@ namespace GwentAI.Search
         // seat holds more than this many cards (0: off). 7 from a 10-card
         // hand contests round 1 with three cards before passing is allowed.
         public int EarlyPassHand;
+        // EarlyPassHand yields where the pass keeps a card lead of at least
+        // this many (0: off): the seat's hand and playable leader less the
+        // opponent's, less one when the opponent opened the round (PassRules,
+        // RealCardLead). Losing round 1 that many cards up is the concession a
+        // player makes when catching up costs more than the round is worth.
+        public int EarlyPassCardLead;
         // Round 1 again, while the opponent has not passed: no pass while the
         // seat leads by 0 to this many points (negative: off). One card from
         // the opponent then takes the round at no card cost; recorded human games
@@ -153,7 +179,11 @@ namespace GwentAI.Search
         // opponent has passed, the seat strictly leads and winning the
         // round wins the match (MatchPoint.PassWins) takes the pass at once,
         // with no simulation. Passing is exact there, as in the rollouts
-        // (Rollout.Play, always on).
+        // (Rollout.Play, always on), unless the opponent has an armed
+        // face-down card: Toruviel flips on its owner's opponent's pass, after
+        // its owner has passed too. With Belief.ArmedFaceDown (:fda) the rule
+        // waits while the opponent has a board card the seat cannot see, and
+        // the search decides (RootPassWin).
         public bool PassToWin;
         // Economy tie-break (EconomyTieBreak): at a play decision in
         // round 1, or in round 2 after winning round 1, a root step within
@@ -258,6 +288,37 @@ namespace GwentAI.Search
         public const int DefaultSecondLookIterations = 2000;
         public double SecondLookGap = -1;
         public int SecondLookIterations = DefaultSecondLookIterations;
+        // Policy pull at the root (PolicyPullSearch, PolicyPullRule; Ataraxos
+        // eq. 8): the first step of a play decision is the arg-max over the
+        // root steps of q + alpha ln rho + beta ln pi, with q the step's mean
+        // reward, rho its visit share, pi the PUCT prior's policy at the root,
+        // beta this weight and alpha = beta * PolicyPullRule.ReferenceShare, in
+        // place of the most visited step and the economy tie-break. Needs
+        // Prior: without one the pull keeps the search's choice. 0: off.
+        public double PolicyPull;
+        // Root sample (RootSampleSearch, RootSampleRule; `:rsT`): the first
+        // step of a play decision is drawn from the prior at this temperature
+        // of the raw net (the search's own PriorTemperature undone), among the
+        // root steps the search visited within RootSampleRule.Guard of its
+        // choice's mean, in place of that choice. Practice's Easy tier. Needs
+        // Prior: without one the sample keeps the search's choice. 0: off.
+        public double RootSample;
+        // Exact copies (:cx): every game copy the search makes repairs the
+        // copy gaps of GameController.Copy that RepairCopy leaves
+        // (Playout.RepairCopyExact), gap 13 among them: card-valued persistent
+        // variables (She-Troll of Vergen's chosen unit and six more) are null
+        // in a plain copy. GWENT_CLONE_EXACT=1 does the same for every copy in
+        // the process. Off: the copies every default player so far searched on.
+        public bool CloneExact;
+        // Neighbour slots (:nb): the steps of a play also list the slots beside the player's own
+        // units that read their neighbours (Actions.Positions, RowSlots), where a card of no
+        // such ability is offered the row ends only. Every Actions.Legal call that matches a
+        // step against this search's choice passes it. A rollout that plays a whole card
+        // (Rollout.Play: card and slot together, uniform among the row ends) stays on the
+        // row ends; once the tree has chosen the card, the position step is picked among
+        // the :nb steps (Decide passes them to Rollout.Decide), in the native tree too.
+        // Off: the steps every default player so far searched.
+        public bool NeighbourSlots;
 
         // Whether a search's result depends on its seeds alone: no clock, and
         // either a fixed budget or the adaptive rule read at work
@@ -356,6 +417,10 @@ namespace GwentAI.Search
         // tie-break (SearchSettings.TieMargin) the step taken and the
         // most visited one, with their mean margins.
         public string TieBreak;
+        // The first look at which the early stop found the decision settled
+        // (SearchSettings.EarlyStop stops there, EarlyStopShadow only notes
+        // it); null when the rule never did.
+        public EarlyStopNote EarlyStop;
         // When Action only chooses a card: the positions under it, by visits.
         public List<RootStat> NextRoot;
         // Policy prior calls (PUCT) and the options scored by the fallback
@@ -365,6 +430,12 @@ namespace GwentAI.Search
         // What the second look compared and found (SecondLook); null when it
         // did not look.
         public SecondLookRecord SecondLook;
+        // What the policy pull saw and chose (PolicyPullSearch); null when it
+        // did not run.
+        public PolicyPullRecord PolicyPull;
+        // What the root sample saw and drew (RootSampleSearch); null when it
+        // did not run.
+        public RootSampleRecord RootSample;
         // Where the search ran: null for this process; a coordinator of
         // worker processes names them (GwentAI.Practice.WorkerSearch).
         public string Source;
@@ -399,7 +470,7 @@ namespace GwentAI.Search
     //
     // The searching seat's own nodes are shared by every determinization,
     // so its plan cannot depend on cards it cannot see.
-    public class Ismcts : IDecider, ISearch, IWholeMatchSearch
+    public partial class Ismcts : IDecider, ISearch, IWholeMatchSearch
     {
         // The agent's settings, and the settings of the search in progress:
         // the same object, except at a class-B root of an agent with
@@ -497,7 +568,7 @@ namespace GwentAI.Search
         // (playout-cap randomization, FairAgent); 0 keeps the settings'.
         public SearchResult Search(GameController live, EPlayerId observer, ARequestAction request, List<GameAction> prefix, int seed, int iterations = 0)
         {
-            SearchResult passWin = RootPassWin(m_AgentSettings, live, observer, request, prefix);
+            SearchResult passWin = RootPassWin(m_AgentSettings, live, observer, request, prefix, m_Belief != null && m_Belief.ArmedFaceDown);
             if (passWin != null)
             {
                 return passWin;
@@ -569,26 +640,45 @@ namespace GwentAI.Search
 
         // With SearchSettings.PassToWin: the pass as a finished search (no
         // simulations) when the opponent has passed, the seat strictly leads
-        // and winning the round wins the match; null otherwise.
+        // and winning the round wins the match; null otherwise. armedFaceDown
+        // (Belief.ArmedFaceDown, :fda): null too while the opponent has a
+        // board card the seat cannot see (public: a face-down card), since an
+        // armed ambush may flip on the pass.
         public static SearchResult RootPassWin(SearchSettings settings, GameController live, EPlayerId observer, ARequestAction request,
-                                               List<GameAction> prefix)
+                                               List<GameAction> prefix, bool armedFaceDown)
         {
             if (!settings.PassToWin || !(request is RequestPlayCardAction) || prefix.Count > 0)
             {
                 return null;
             }
             Player seat = live.PlayerManager.GetPlayer(observer);
-            if (!MatchPoint.PassWins(seat.CurrentScore - seat.OpponentScore, seat.Crowns, live.RoundManager.CurrentRoundIndex, seat.OpponentPlayer.HasPassed))
+            if (!MatchPoint.PassWins(seat.CurrentScore - seat.OpponentScore, seat.Crowns, live.RoundManager.CurrentRoundIndex, seat.OpponentPlayer.HasPassed,
+                                     armedFaceDown && OpponentFaceDown(live, observer)))
             {
                 return null;
             }
-            GameAction pass = Actions.Legal(request, seat, new List<string>(), settings.GroupPlays).Find(action => action.Key == Actions.PassKey);
+            GameAction pass = Actions.Legal(request, seat, new List<string>(), settings.GroupPlays, neighbourSlots: settings.NeighbourSlots).Find(action => action.Key == Actions.PassKey);
             return pass == null ? null : new SearchResult
             {
                 Action = pass,
                 Root = new List<RootStat> { new RootStat { Key = Actions.PassKey } },
                 Source = PassWinSource,
             };
+        }
+
+        // Whether the opponent of seat has a board card seat cannot see: a
+        // face-down card, which may be an armed ambush.
+        public static bool OpponentFaceDown(GameController game, EPlayerId seat)
+        {
+            EPlayerId opponent = game.PlayerManager.GetOpponentPlayerId(seat);
+            foreach (Card card in game.CardManager.BoardManager.GetCardsInLocation(opponent, ELocation.Melee | ELocation.Ranged | ELocation.Siege))
+            {
+                if (!card.IsVisibleTo(seat))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // The settings a search from this root runs on: the agent's, or with
@@ -638,6 +728,7 @@ namespace GwentAI.Search
                 Policy = m_Settings.RolloutPolicy, PolicyFromRound = m_Settings.RolloutPolicyFromRound, Temperature = m_Settings.RolloutTemperature,
                 Folded = m_Settings.RolloutFolded,
                 Remembered = Remembered,
+                ArmedFaceDown = m_Belief != null && m_Belief.ArmedFaceDown,
             };
             if (m_Settings.RolloutFolded)
             {
@@ -658,7 +749,13 @@ namespace GwentAI.Search
                 worldSeeds[w] = m_Random.Next();
             }
             SearchResult result = m_Result = new SearchResult();
-            m_Prepared = m_Settings.Oracle ? null : m_Belief.Prepare(live, observer, Remembered, m_Settings.HandOracle);
+            m_Prepared = m_Settings.Oracle ? null : m_Belief.Prepare(live, observer, Remembered, m_Settings.HandOracle, m_Belief.ArenaDeck && m_Belief.ArenaDraftModel ? m_Random.Next() : (int?)null, m_Settings.ListOracle);
+            if (SearchContextDiagnostic.Enabled) SearchContextDiagnostic.Publish("search-prepared", new Dictionary<string, object>
+            {
+                ["seed"] = seed, ["settings"] = m_Settings, ["prepared"] = m_Prepared,
+                ["searchRandom"] = m_Random, ["worldSeeds"] = worldSeeds, ["rollout"] = m_Rollout,
+                ["search"] = this,
+            });
             if (m_Settings.Prior != null)
             {
                 m_PriorCallsAtStart = m_Settings.Prior.Calls;
@@ -722,11 +819,12 @@ namespace GwentAI.Search
                 stat.Children = Ranked(roots.Select(root => root.Children.TryGetValue(stat.Key, out Node chosen) ? chosen.Children : null));
             }
             result.TieBreak = BreakTie(result.Root, request.GetRequestType(), m_Settings);
+            result.EarlyStop = m_EarlyStop;
             // The seat's own steps are legal in every determinization, so
             // each root child is a live step.
             Player seat = live.PlayerManager.GetPlayer(observer);
             List<string> keys = prefix.Select(step => step.Key).ToList();
-            List<GameAction> legal = Actions.Legal(request, seat, keys, m_Settings.GroupPlays);
+            List<GameAction> legal = Actions.Legal(request, seat, keys, m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots);
             if (result.Root.Count == 0)
             {
                 throw new InvalidOperationException($"No simulated game reached the {request.GetRequestType()} request " +
@@ -742,7 +840,7 @@ namespace GwentAI.Search
                 result.NextRoot = result.Root[0].Children;
                 RootStat next = result.NextRoot.FirstOrDefault();
                 keys.Add(result.Action.Key);
-                result.Next = next == null ? null : Actions.Legal(request, seat, keys, m_Settings.GroupPlays).Find(action => action.Key == next.Key);
+                result.Next = next == null ? null : Actions.Legal(request, seat, keys, m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots).Find(action => action.Key == next.Key);
             }
             return result;
         }
@@ -881,12 +979,37 @@ namespace GwentAI.Search
             {
                 return false;
             }
+            if (StopEarly(i, used, elapsedMs, () => Ranked(roots.Select(root => root.Children))))
+            {
+                return false;
+            }
             if (m_Settings.Extend <= 1 || used < 0.5)
             {
                 return used < 1;
             }
             return Continue(m_Settings, m_RootType, used, () => Ranked(roots.Select(root => root.Children)));
         }
+
+        // The early stop (SearchSettings.EarlyStop) before iteration i of a search in this
+        // process, looked at every EarlyStopEvery iterations until it finds the decision settled
+        // (EarlyStopRule.Look); m_EarlyStop holds that look (and is cleared when a search begins, at
+        // i 0). With EarlyStopShadow alone it notes the look and lets the search run on.
+        private bool StopEarly(int i, double used, long elapsedMs, Func<List<RootStat>> ranked)
+        {
+            if (i == 0)
+            {
+                m_EarlyStop = null;
+            }
+            if (i % EarlyStopEvery != 0)
+            {
+                return false;
+            }
+            return EarlyStopRule.Look(m_Settings.EarlyStop, m_Settings.EarlyStopShadow, m_Settings.TimeBudgetMs, m_Settings.WorkBudgetMs, m_Settings.Extend,
+                                      m_RootType == ERequestType.Mulligan, used, elapsedMs, ranked, SearchSettings.Material, SearchSettings.Confidence, ref m_EarlyStop);
+        }
+
+        public const int EarlyStopEvery = 100;
+        private EarlyStopNote m_EarlyStop;
 
         // The adaptive stopping rule (SearchSettings.Extend) on ranked root
         // statistics, for a search that has used the given share of its
@@ -941,6 +1064,7 @@ namespace GwentAI.Search
             {
                 Key = child.Key, Visits = child.Value.Visits, Reward = child.Value.Reward, RewardSquares = child.Value.RewardSquares,
                 Margin = child.Value.Margin, MarginSquares = child.Value.MarginSquares, MarginCount = child.Value.MarginCount,
+                PriorSum = child.Value.PriorSum, PriorCount = child.Value.PriorCount,
             })));
         }
 
@@ -964,6 +1088,8 @@ namespace GwentAI.Search
                     total.Margin += root.Margin;
                     total.MarginSquares += root.MarginSquares;
                     total.MarginCount += root.MarginCount;
+                    total.PriorSum += root.PriorSum;
+                    total.PriorCount += root.PriorCount;
                 }
             }
             return totals.Values.OrderByDescending(stat => stat.Visits).ThenByDescending(stat => stat.Mean)
@@ -989,7 +1115,7 @@ namespace GwentAI.Search
             m_Path.Clear();
             m_Mast?.Begin();
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Playout playout = m_Playout = Playout.Clone(live, (players, id) => new SimPlayer(players, id, this));
+            Playout playout = m_Playout = Playout.Clone(live, (players, id) => new SimPlayer(players, id, this), m_Settings.CloneExact);
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!m_Settings.Oracle)
             {
@@ -1149,7 +1275,7 @@ namespace GwentAI.Search
                 }
             }
             long legalStart = PhaseClock.Start();
-            List<GameAction> legal = Actions.Legal(request, player, taken, m_Settings.GroupPlays, m_Observer);
+            List<GameAction> legal = Actions.Legal(request, player, taken, m_Settings.GroupPlays, m_Observer, m_Settings.NeighbourSlots);
             if (player.Id == m_Observer)
             {
                 Actions.RemoveEarlyPass(legal, player, m_Settings, atRoot);

@@ -2,23 +2,17 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [[ -x "$ROOT/.venv/bin/python" ]] || { echo 'run-local: no .venv; run scripts/setup.sh --play' >&2; exit 1; }
-# An optional local override file, .runtime/playtest/env, names the agent
-# (GWENT_AI_AGENT), think time (GWENT_AI_THINK_MS), emotes (GWENT_AI_EMOTES) and
-# arena (GWENT_AI_ARENA) Practice plays, over the same variables in the calling
-# shell. Only the plain Practice session reads it; a session with its own
-# program (GWENT_SESSION_PROGRAM) does not.
-if [[ -z "${GWENT_SESSION_PROGRAM:-}" && -f "$ROOT/.runtime/playtest/env" ]]; then
-    echo "run-local: reading local overrides from $ROOT/.runtime/playtest/env" >&2
-    source "$ROOT/.runtime/playtest/env"
-fi
-# Practice think time: up to 30 s is fine (the game's own turn limit). Settled decisions stop at half the budget and open ones extend to 1.5x it
-# (PracticeAI ThinkExtend), so a 20 s budget gives about 10 s for most plays and at
-# most 30 s. Override per run (13333: about 6.7 s, at most 20 s).
+# Load saved settings before the per-session defaults. F9 between games opens
+# the settings page and saves changes for the next game or session.
+source "$ROOT/scripts/lib/playtest-env.sh"
+playtest_env "$ROOT"
+# Settled moves stop at half the budget; unresolved moves may use 1.5 times it.
 export GWENT_AI_THINK_MS="${GWENT_AI_THINK_MS:-20000}"
-# The opponent's emotes and arena mode are on unless set to 0, in the calling
-# shell or in the local override file sourced above.
+# Emotes and Arena are on unless saved settings or the environment disable them.
 export GWENT_AI_EMOTES="${GWENT_AI_EMOTES:-1}"
 export GWENT_AI_ARENA="${GWENT_AI_ARENA:-1}"
+# The opponent's human look (name, avatar, border, title) is off unless set to 1.
+export GWENT_AI_PROFILES="${GWENT_AI_PROFILES:-0}"
 # Use matching .NET workers when available; downloaded releases use Mono.
 # An explicit runtime selection remains strict.
 export GWENT_WORKER_RUNTIME="${GWENT_WORKER_RUNTIME:-auto}"

@@ -64,16 +64,21 @@ location with `-p:ClientDir=/path/to/client`.
 
 ## What the scripts add to the client
 
-The scripts **only add files** to the client; they change none of the
-original files. Checked on our copy: all 926 original files were
-byte-identical after setup.
+Setup installs the mod and helper files, generates matching card data
+from your client, and points the client at your local server. It also
+changes the client settings files shown below. Windows setup keeps originals
+for restoration; Linux and macOS preparation replace these settings directly.
+Keep a backup of your own client and saves before updating.
 
-| Added | What it is |
+| Installed or updated | What it is |
 | --- | --- |
 | `version.dll`, `MelonLoader/`, `NOTICE.txt` | MelonLoader 0.5.7, the mod loader |
-| `UserData/` | Made by MelonLoader at first start |
-| `Mods/GwentBetaRestorationMod.dll` | The community server's restoration mod, built from source |
-| `Mods/GwentAI.dll`, `Mods/GwentAI-roster/`, `Mods/GwentAI-layers.json` | The AI and its deck roster |
-| `Gwent_Data/StreamingAssets/Settings/config.json`, `Launch.cfg` | Point the client at the local server |
+| `UserData/` | Loader settings and the AI's locally generated card data |
+| `Mods/GwentBetaRestorationMod.dll` | The local server's restoration mod |
+| `Mods/GwentAI.dll`, `Mods/GwentAI-roster/`, `Mods/GwentAI-layers.json` | The AI and credited deck roster |
+| `Gwent_Data/StreamingAssets/Settings/config.json`, `Launch.cfg` | Settings for the local server |
+| `Plugins/GwentSessionNet.dll` (Windows) | In-game routing to the local server |
 
-Delete these to get the stock client back.
+On Windows, `scripts\setup.cmd --uninstall` restores the files managed by
+setup. On Linux and macOS, retain your backup if you want to return to the
+stock client. Do not remove your own save files when updating the AI.

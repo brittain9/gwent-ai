@@ -17,7 +17,7 @@ namespace GwentAI.Search
     // search. Steps already chosen for the response are replayed in every
     // simulated game first, and the whole response is returned at once,
     // since the engine acts on a request only after it is complete.
-    public class FairAgent
+    public partial class FairAgent
     {
         private readonly ISearch m_Search;
         private readonly Belief m_Belief;
@@ -28,12 +28,27 @@ namespace GwentAI.Search
         // Opponent cards this seat has seen during the game (Belief.Remember).
         private readonly Dictionary<ushort, int> m_Seen = new Dictionary<ushort, int>();
 
-        public readonly List<DecisionStat> Stats = new List<DecisionStat>();
+        private readonly List<DecisionStat> m_Stats = new List<DecisionStat>();
+        // A detached list: Practice can record while its search appends the
+        // next decision. The lock covers only the copy or one completed append.
+        public List<DecisionStat> Stats
+        {
+            get
+            {
+                lock (m_Stats)
+                {
+                    return new List<DecisionStat>(m_Stats);
+                }
+            }
+        }
         public int FairnessChecks { get; private set; }
         public int FairnessViolations { get; private set; }
         // Called after each searched decision, with the live game still at
         // the decision; null: none.
         public Action<SearchedDecision> OnDecision;
+        // Optional passive observation around the naturally executed search.
+        // Null by default; disposal runs on success, diagnostic stop and failure.
+        public Func<SearchedDecision, ISearch, IDisposable> ObserveSearch;
 
         // Search: in place of this process's own Ismcts, a search elsewhere
         // (GwentAI.Practice.WorkerSearch).
@@ -55,6 +70,10 @@ namespace GwentAI.Search
             {
                 m_Search = new EconomyTieBreak(m_Search, settings);
             }
+            if (settings.PolicyPull > 0)
+            {
+                m_Search = new PolicyPullSearch(m_Search, settings);
+            }
             if (settings.SecondLookGap >= 0)
             {
                 if (look == null)
@@ -63,8 +82,12 @@ namespace GwentAI.Search
                 }
                 m_Search = new SecondLook(m_Search, look, settings);
             }
+            if (settings.RootSample > 0)
+            {
+                m_Search = new RootSampleSearch(m_Search, settings);
+            }
             m_Search.Remembered = m_Seen;
-            m_CheckFairness = checkFairness && !settings.Oracle && !settings.HandOracle;
+            m_CheckFairness = checkFairness && !settings.Oracle && !settings.HandOracle && !settings.ListOracle;
         }
 
         // The moves answering the seat's request in the game; seed gives the
@@ -74,7 +97,8 @@ namespace GwentAI.Search
             List<GameAction> steps = new List<GameAction>();
             while (true)
             {
-                List<GameAction> legal = Actions.Legal(request, seat, steps.Select(step => step.Key).ToList(), m_Settings.GroupPlays);
+                List<GameAction> legal = Actions.Legal(request, seat, steps.Select(step => step.Key).ToList(), m_Settings.GroupPlays,
+                                                       neighbourSlots: m_Settings.NeighbourSlots);
                 GameAction forced = steps.Count == 0 ? Forced(legal) : null;
                 if (forced == null)
                 {
@@ -139,7 +163,25 @@ namespace GwentAI.Search
             bool full = budget != false;
             Belief.Remember(game, seat, m_Seen);
             Stopwatch clock = Stopwatch.StartNew();
-            SearchResult result = m_Search.Search(game, seat, request, prefix, seed, iterations);
+            SearchResult result;
+            using (IDisposable observation = ObserveSearch == null ? null : ObserveSearch(new SearchedDecision
+            {
+                Game = game,
+                Seat = seat,
+                Request = request,
+                Prefix = prefix,
+                Legal = legal,
+                Stat = new DecisionStat { Index = index },
+                Seen = m_Seen,
+                Iterations = iterations,
+                Seed = seed,
+                Full = full,
+                NeighbourSlots = m_Settings.NeighbourSlots,
+            }, m_Search))
+            {
+                result = m_Search.Search(game, seat, request, prefix, seed, iterations);
+                if (SearchContextDiagnostic.Enabled) SearchContextDiagnostic.Publish("search-completed", result);
+            }
             Player me = game.PlayerManager.GetPlayer(seat);
             Player them = me.OpponentPlayer;
             DecisionStat stat = new DecisionStat
@@ -181,6 +223,24 @@ namespace GwentAI.Search
                 stat.Extra = stat.Extra ?? new Dictionary<string, object>();
                 stat.Extra["ClassB"] = true;
             }
+            if (result.PolicyPull != null)
+            {
+                stat.Extra = stat.Extra ?? new Dictionary<string, object>();
+                stat.Extra["PolicyPull"] = result.PolicyPull;
+            }
+            if (result.RootSample != null)
+            {
+                stat.Extra = stat.Extra ?? new Dictionary<string, object>();
+                stat.Extra["RootSample"] = result.RootSample;
+            }
+            if (result.EarlyStop != null)
+            {
+                // The early stop found the decision settled (EarlyStopNote; its Stopped says whether
+                // the search stopped there or, with EarlyStopShadow, ran on); a record without the
+                // flags, or a decision the rule never settled, is unchanged.
+                stat.Extra = stat.Extra ?? new Dictionary<string, object>();
+                stat.Extra["EarlyStop"] = result.EarlyStop;
+            }
             if (m_CheckFairness)
             {
                 stat.Fair = CheckFairness(game, seat, request, prefix, seed, iterations, Describe(result), out List<string> unfairTop);
@@ -217,13 +277,26 @@ namespace GwentAI.Search
                     }
                 }
             }
-            Stats.Add(stat);
+            lock (m_Stats)
+            {
+                m_Stats.Add(stat);
+            }
             if (OnDecision != null)
             {
                 OnDecision(new SearchedDecision
                 {
-                    Game = game, Seat = seat, Request = request, Prefix = prefix, Legal = legal, Result = result, Stat = stat, Seen = m_Seen,
-                    Iterations = iterations > 0 ? iterations : m_Settings.Iterations, Seed = seed, Full = full,
+                    Game = game,
+                    Seat = seat,
+                    Request = request,
+                    Prefix = prefix,
+                    Legal = legal,
+                    Result = result,
+                    Stat = stat,
+                    Seen = m_Seen,
+                    Iterations = iterations > 0 ? iterations : m_Settings.Iterations,
+                    Seed = seed,
+                    Full = full,
+                    NeighbourSlots = m_Settings.NeighbourSlots,
                 });
             }
             return result;
@@ -231,7 +304,7 @@ namespace GwentAI.Search
 
         // The fairness test: the same search, with the same seed, from a
         // copy whose hidden cards (the opponent's hand, deck and face-down
-        // cards, our deck order, the random generator) were redrawn, must
+        // cards, both decks' order, the random generator) were redrawn, must
         // choose the same step. A search that reads anything the seat cannot
         // see would, in general, choose differently.
         // UnfairTop: on a violation, the re-decision's top steps, to set
@@ -240,9 +313,14 @@ namespace GwentAI.Search
                                    string key, out List<string> unfairTop)
         {
             unfairTop = null;
-            Playout copy = Playout.Clone(game, (players, id) => new Player(players, id));
+            Playout copy = Playout.Clone(game, (players, id) => new Player(players, id), m_Settings.CloneExact);
             Random random = m_Settings.NewRandom(seed ^ 0x2545F491);
             m_Belief.Determinize(copy.Game, seat, random);
+            // The search re-pins a card the seat remembers by its id, so the
+            // card must move for the test to see a search that reads its
+            // real place in the opponent's deck.
+            EPlayerId opponentId = copy.Game.PlayerManager.GetOpponentPlayerId(seat);
+            Belief.ReorderDeck(copy.Game.CardManager.BoardManager.GetLocation(opponentId, ELocation.Deck), Belief.Shown(copy.Game, seat), random);
             ARequestAction mirror = copy.Game.RequestManager.Requests.First(open => open.Id == request.Id && open.TargetPlayer == seat);
             // Copies share the game settings, which hold the opponent's real
             // deck list. For the re-decision it holds a scrambled list with
@@ -302,15 +380,10 @@ namespace GwentAI.Search
             }
         }
 
-        // "key visits mean", the mean to three decimals as Mono prints it
-        // with F3: rounded to 15 significant digits, then half away from
-        // zero. .NET's F3 rounds the exact binary value instead (0.3125 ->
-        // "0.312", Mono "0.313"), so the GwentHost.Core records would differ
-        // in text only. The decimal conversion keeps 15 digits on every
-        // runtime.
+        // "key visits mean" (RootStat.MeanText).
         private static string Describe(RootStat root)
         {
-            return $"{root.Key} {root.Visits} {Math.Round((decimal)root.Mean, 3, MidpointRounding.AwayFromZero):F3}";
+            return $"{root.Key} {root.Visits} {root.MeanText()}";
         }
 
         // Decorrelated seeds per match, seat and decision (SplitMix32-style).
@@ -333,6 +406,8 @@ namespace GwentAI.Search
     public class SearchedDecision
     {
         public GameController Game;
+        // The live native state in place of Game (GWENT_NATIVE=1).
+        public GwentAI.Native.NState Native;
         public EPlayerId Seat;
         public ARequestAction Request;
         // Steps of this response chosen before this one, and the steps the
@@ -347,6 +422,9 @@ namespace GwentAI.Search
         // The decision's search seed, and whether it ran at the full budget.
         public int Seed;
         public bool Full;
+        // The search's SearchSettings.NeighbourSlots: the position steps under a chosen card
+        // (Actions.Legal with the card's key taken) are listed with it.
+        public bool NeighbourSlots;
     }
 
     public class DecisionStat

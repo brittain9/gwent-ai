@@ -17,6 +17,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <Deterministic>true</Deterministic>
     <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Reference Private="false" Include="$(ClientDir)/Gwent_Data/Managed/*.dll" />
@@ -29,8 +30,13 @@
        (PolicyModel, ValueNet.Complete). -->
   <ItemGroup>
     <EmbeddedResource Include="../data/eval/round.json" LogicalName="eval/round.json" />
-    <EmbeddedResource Include="../data/model/fta.vnet" LogicalName="eval/value.vnet" />
-    <EmbeddedResource Include="../data/model/pol2.pnet" LogicalName="eval/policy.pnet" />
+    <EmbeddedResource Include="../data/model/xi1f.vnet" LogicalName="eval/value.vnet" />
+    <EmbeddedResource Include="../data/model/xi2w2.pnet" LogicalName="eval/policy.pnet" />
+    <!-- Arena draft scores and synergy judgments; local card data supplies
+         category memberships and tutor targets at runtime. -->
+    <EmbeddedResource Include="../data/arena/card-ratings.mod.json" LogicalName="arena/card-ratings.json" />
+    <!-- The learned drafter uses the same local facts with fitted scores. -->
+    <EmbeddedResource Include="../data/arena/card-ratings.learned.mod.json" LogicalName="arena/card-ratings.learned.json" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,7 @@
 # macOS
 
-Tested on Apple silicon (macOS 26) for release 0.1.0. Intel Macs are
-untested. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
+Earlier releases were tested on Apple silicon (macOS 26). The complete
+0.5.0 release has not been checked on macOS. Intel Macs remain untested. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
 and extract it beside your [client](client.md), as `gwent-ai/` and `client/`.
 
 ## Prerequisites
@@ -43,7 +43,10 @@ value means your client matches the one the AI was measured with.
 
 The game uses the display's full pixel size. Options such as `--windowed`,
 `--stock-ai` and `--workers N` work as on [Linux](linux.md).
-To update, extract the next complete release and run setup again.
+To update, keep the existing client and back up its saves. Extract the new
+release into a separate folder, then run its setup. Keep the previous
+folder until the update works; local progress and settings are not
+automatically imported. See [updating safely](options.md#updating-safely).
 
 ## Turn premium cards off
 
@@ -54,22 +57,20 @@ graphics: the game's Direct3D 11 runs on Metal through DXVK and MoltenVK,
 and Metal has no transform feedback, which premium animations need. Cards
 play correctly either way.
 
-## Emotes and arena
+## Settings and new features
 
-Both are on by default.
+Emotes and Arena are on by default. Press **F9 between games** to change
+available settings. New optional features include difficulty levels,
+mirror decks, coach hints, opponent profiles, personalities, recurring
+rivals, local Casual games and good-game exchanges.
 
-- **Emotes.** The opponent uses the game's taunts like a person: some games
-  none, some games a few. To turn them off, set `GWENT_AI_EMOTES=0` before
-  you start the session.
-- **Arena, an early version.** The game's own arena screens work against
-  the AI: a free ticket, a draft of 26 cards, a leader, and a run that ends
-  at 9 wins or 3 losses. The AI drafts its deck at random, so it is easier
-  to beat in arena than in Practice. To turn it off, set `GWENT_AI_ARENA=0`
-  before you start the session. You get one new ticket each time the game
-  starts, so restart the client for a new run.
+Arena still drafts randomly by default. Select **Scored** or **Learned**
+on the settings page for a rated drafter. The end-of-run rewards screen
+remains incomplete; restart the client for the next ticket.
 
-Set them in the shell that runs `scripts/run-local.sh`, for example
-`GWENT_AI_EMOTES=0 scripts/run-local.sh`.
+See [Playing and features](playing.md) for enable commands and limits,
+and [Options](options.md) for defaults. The new features have not all been
+checked on macOS or Windows.
 
 ## Build from source
 

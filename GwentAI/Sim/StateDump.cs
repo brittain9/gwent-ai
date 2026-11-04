@@ -7,7 +7,7 @@ using GwentGameplay;
 namespace GwentAI.Sim
 {
     // The canonical state dump (ID.state's record body; the format is
-    // OracleFormat's). It reads the
+    // OracleFormat's and section 3.3 of the engine port plan). It reads the
     // game and changes nothing: no event, no random draw, no allocation the
     // engine sees.
     public static class StateDump
@@ -15,7 +15,7 @@ namespace GwentAI.Sim
         private static readonly ELocation[] Rows = { ELocation.Melee, ELocation.Ranged, ELocation.Siege };
 
         // Copy == true leaves out what Playout.Clone sets on purpose in every
-        // copy (each seat's EnabledActions): a clone check compares a copy
+        // copy (each seat's EnabledActions): the clone audit compares a copy
         // with its source on the rest.
         public static List<string> Lines(GameController game, bool copy = false)
         {

@@ -28,7 +28,7 @@ with the same search workers as Linux and macOS.
    └── gwent-ai\   this project
    ```
 
-2. Open PowerShell or Command Prompt in `gwent-ai` and run, once:
+2. Open PowerShell or cmd.exe in `gwent-ai` and run, once:
 
    ```powershell
    scripts\setup.cmd
@@ -59,24 +59,20 @@ the game, which is weaker), `--stock-ai` (the game's own AI). See
 [options.md](options.md). `scripts\run-local.cmd --smoke` checks the server
 and a search worker without starting the game.
 
-## Emotes and arena
+## Settings and new features
 
-Both are on by default. They were tested on Linux and macOS, not yet on
-Windows.
+Emotes and Arena are on by default. Press **F9 between games** to change
+available settings. New optional features include difficulty levels,
+mirror decks, coach hints, opponent profiles, personalities, recurring
+rivals, local Casual games and good-game exchanges.
 
-- **Emotes.** The opponent uses the game's taunts like a person: some games
-  none, some games a few. To turn them off, set `GWENT_AI_EMOTES=0` before
-  you start the session.
-- **Arena, an early version.** The game's own arena screens work against
-  the AI: a free ticket, a draft of 26 cards, a leader, and a run that ends
-  at 9 wins or 3 losses. The AI drafts its deck at random, so it is easier
-  to beat in arena than in Practice. To turn it off, set `GWENT_AI_ARENA=0`
-  before you start the session. You get one new ticket each time the game
-  starts, so restart the client for a new run.
+Arena still drafts randomly by default. Select **Scored** or **Learned**
+on the settings page for a rated drafter. The end-of-run rewards screen
+remains incomplete; restart the client for the next ticket.
 
-The session reads them from the environment of the shell that runs
-`scripts\run-local.cmd`. In `cmd`, run `set GWENT_AI_EMOTES=0`; in
-PowerShell, run `$env:GWENT_AI_EMOTES = "0"`. Do this before you run it.
+See [Playing and features](playing.md) for enable commands and limits,
+and [Options](options.md) for defaults. The new features have not all been
+checked on macOS or Windows.
 
 ## What it changes on your PC
 

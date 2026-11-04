@@ -68,6 +68,7 @@ endings.
 | `.gitignore`, `.gitattributes` | Merged into the repository root's files, with `server/` paths |
 
 ## What we added
+- `deploy/arena.py` (commit 8cb82ce8): the arena draft and run endpoints, and the arena routes in `deploy/server.py` (ours, not upstream's).
 
 | File | Purpose |
 | --- | --- |

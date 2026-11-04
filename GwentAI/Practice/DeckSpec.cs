@@ -20,6 +20,10 @@ namespace GwentAI.Practice
         // profile plays.
         public string Kind;
         public string Owner;
+        // A deck variant made for one opponent faction (the deck generator
+        // versus=auto, EFactionId name): dealt only against a human deck of
+        // that faction. Null: against any.
+        public string Versus;
 
         public BattleDeck ToBattleDeck()
         {

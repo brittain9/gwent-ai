@@ -21,6 +21,14 @@ namespace GwentAI.Search
             m_State = state;
         }
 
+        // The generator's whole state (the native play-out takes it over and
+        // hands it back).
+        public ulong State
+        {
+            get { return m_State; }
+            set { m_State = value; }
+        }
+
         public ulong NextULong()
         {
             unchecked
@@ -32,10 +40,11 @@ namespace GwentAI.Search
             }
         }
 
-        // The seeded random agent rand-sm's draw: seat 0 is P1, 1 is P2;
+        // The seeded random agent rand-sm's draw (engine port plan section 3.4,
+        // level 3(a); its "K decided" addendum): seat 0 is P1, 1 is P2;
         // decision counts the seat's steps from 0. One SplitMix64 output from
         // the state (uint)seed << 32 | (2 * decision + seat), reduced
-        // modulo n (n > 0).
+        // modulo n (n > 0). The Rust agent transcribes this.
         public static int Pick(int seed, int seat, int decision, int n)
         {
             ulong state = ((ulong)(uint)seed << 32) | (uint)(2 * decision + seat);
@@ -68,6 +77,13 @@ namespace GwentAI.Search
         public SplitMixRandom(int seed)
         {
             m_Source = new SplitMix64(new SplitMix64(seed).NextULong());
+        }
+
+        // The stream's state; see SplitMix64.State.
+        public ulong State
+        {
+            get { return m_Source.State; }
+            set { m_Source.State = value; }
         }
 
         protected override double Sample()

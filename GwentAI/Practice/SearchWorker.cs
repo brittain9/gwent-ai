@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using GwentAI.Learn;
+using GwentAI.Native;
 using GwentAI.Search;
 using GwentGameplay;
 using RedLogger;
@@ -21,7 +22,7 @@ namespace GwentAI.Practice
     // a time; the engine simulates on one thread per process.
     //
     //   mono -O=-float32 GwentHost.exe --client DIR --loader DIR --search-worker [--port P] [--memory-limit MB]
-    public class SearchWorker
+    public partial class SearchWorker
     {
         // Root statistics go to the coordinator this often while searching.
         public const int ProgressEveryMs = 100;
@@ -34,6 +35,12 @@ namespace GwentAI.Practice
         {
             public WorkerMessage Setup;
             public Belief Belief;
+            // GWENT_NATIVE_WORKER: the search this context runs in the engine (its agent lives
+            // as long as the context) and the settings it runs on; null when the context is
+            // refused (NativeReason says why) or the flag is off.
+            public Ismcts Native;
+            public SearchSettings NativeSettings;
+            public string NativeReason;
         }
 
         private readonly GameSharedData m_Shared;
@@ -41,6 +48,10 @@ namespace GwentAI.Practice
         private readonly Action<string> m_Log;
         private readonly List<KeyValuePair<string, Context>> m_Contexts = new List<KeyValuePair<string, Context>>();
         private Replica m_Replica;
+        // GWENT_NATIVE_WORKER: the live game in the engine, for the decision under search.
+        private NativeReplica m_NativeReplica;
+        // Decisions searched natively, and decisions the managed worker took with the flag on.
+        private int m_NativeSearches, m_ManagedSearches;
         private NetworkStream m_Stream;
         private StreamReader m_In;
         private StreamWriter m_Out;
@@ -56,6 +67,19 @@ namespace GwentAI.Practice
         // logged as "listening PORT".
         public static int Run(GameSharedData shared, IRedLogger logger, int port, long memoryLimitMB, Action<string> log)
         {
+            string problem = NativeWorker.Problem();
+            if (problem != null)
+            {
+                throw new InvalidOperationException(problem);
+            }
+            if (NativeWorker.On)
+            {
+                // The library, its ABI, the client data and the engine's tables, now: a broken
+                // install stops the worker at start (the supervisor reports "did not start")
+                // and not at the first setup of a game.
+                NativeEngine.Eng.ToString();
+                log("native engine loaded");
+            }
             TcpListener listener = new TcpListener(IPAddress.Loopback, port);
             // A restarted worker takes its predecessor's port at once.
             listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
@@ -130,12 +154,23 @@ namespace GwentAI.Practice
             // Setups of the current game only (one per seat): the key is
             // "<game>/<seat>", as the coordinator forms it.
             string game = setup.Context.Substring(0, setup.Context.LastIndexOf('/') + 1);
+            foreach (KeyValuePair<string, Context> old in m_Contexts)
+            {
+                if (old.Key == setup.Context || !old.Key.StartsWith(game, StringComparison.Ordinal))
+                {
+                    old.Value.Native?.Dispose();
+                }
+            }
             m_Contexts.RemoveAll(entry => entry.Key == setup.Context || !entry.Key.StartsWith(game, StringComparison.Ordinal));
             m_Contexts.Add(new KeyValuePair<string, Context>(setup.Context, context));
+            if (NativeWorker.On)
+            {
+                PrepareNative(context);
+            }
             SearchSettings settings = setup.Parameters;
             m_Log($"setup {setup.Context}: seed {setup.Seed}, {setup.Observer}, {(setup.Prior == null ? 0 : setup.Prior.Count)} prior decks{(belief.PosteriorDecks ? " (posterior decks)" : "")}{(belief.OpponentStyle ? " (opponent style)" : "")}, " +
                   $"{Scoring(settings.Evaluator)}{(settings.Prior != null ? ", policy prior " + settings.Prior.Name : "")}{(settings.RolloutPolicy != null ? ", rollout policy " + settings.RolloutPolicy.Name : "")}" +
-                  $"{(settings.Cutoff > 0 ? ", cutoff " + settings.Cutoff : "")}{(settings.Oracle ? ", oracle (sees the hidden cards)" : "")}{(settings.HandOracle ? ", hand oracle (sees the opponent's hand)" : "")}");
+                  $"{(settings.Cutoff > 0 ? ", cutoff " + settings.Cutoff : "")}{(settings.Oracle ? ", oracle (sees the hidden cards)" : "")}{(settings.HandOracle ? ", hand oracle (sees the opponent's hand)" : "")}{(settings.ListOracle ? ", list oracle (sees the opponent's hand and deck list)" : "")}");
         }
 
         private static string Scoring(IRoundEvaluator evaluator)
@@ -219,6 +254,16 @@ namespace GwentAI.Practice
             Stopwatch clock = Stopwatch.StartNew();
             m_Replica?.Dispose();
             m_Replica = null;
+            if (NativeWorker.On)
+            {
+                // The engine takes the decision it can; any other, and any decision it cannot
+                // reproduce, goes to the managed worker below with the reason in the log.
+                if (SearchNative(search, context, clock))
+                {
+                    return;
+                }
+                m_ManagedSearches++;
+            }
             EPlayerId seat = (EPlayerId)Enum.Parse(typeof(EPlayerId), setup.Observer);
             ERequestType type = (ERequestType)Enum.Parse(typeof(ERequestType), search.Request);
             ARequestAction request;
@@ -247,7 +292,7 @@ namespace GwentAI.Practice
             List<string> keys = new List<string>();
             foreach (string key in search.Prefix ?? new List<string>())
             {
-                GameAction step = Actions.Legal(request, me, keys, settings.GroupPlays).Find(action => action.Key == key);
+                GameAction step = Actions.Legal(request, me, keys, settings.GroupPlays, neighbourSlots: settings.NeighbourSlots).Find(action => action.Key == key);
                 if (step == null)
                 {
                     Fail(search, $"prefix step {key} is not legal in the replayed game");
@@ -256,7 +301,7 @@ namespace GwentAI.Practice
                 prefix.Add(step);
                 keys.Add(key);
             }
-            string fingerprint = Fingerprint.Of(game, seat, request, keys, settings.GroupPlays);
+            string fingerprint = Fingerprint.Of(game, seat, request, keys, settings.GroupPlays, settings.NeighbourSlots);
             string hidden = Fingerprint.Hidden(game, settings);
             Send(new WorkerMessage { Type = WorkerMessage.Ready, Id = search.Id, Fingerprint = fingerprint, Hidden = hidden, ReplayMs = replayMs, Updates = m_Replica.Updates });
             if (search.Fingerprint != null && search.Fingerprint != fingerprint)
@@ -322,13 +367,14 @@ namespace GwentAI.Practice
                 Fail(search, "search failed: " + ex.Message);
                 return;
             }
-            Send(new WorkerMessage
+            WorkerMessage done = WorkerMessage.DoneOf(search.Id, result);
+            if (NativeWorker.On)
             {
-                Type = WorkerMessage.Done, Id = search.Id, Iterations = result.Iterations, Unfinished = result.Unfinished, Evaluated = result.Evaluated,
-                CloneMs = result.CloneMs, DeterminizeMs = result.DeterminizeMs, RunMs = result.RunMs, DecideMs = result.DecideMs, Updates = result.Updates,
-                Stall = result.Stall, ShownMismatches = result.ShownMismatches, Roots = RootReport.Of(result.Root, true), Work = result.Work,
-            });
-            m_Log($"search {search.Id}: {type} after {m_Replica.Applied} moves, replay {replayMs:F0} ms ({m_Replica.Updates} updates), " +
+                done.Native = false;
+            }
+            Send(done);
+            // The context (game id / seat) tells whose search it was (timing diagnostics reads it).
+            m_Log($"search {search.Id} {search.Context}: {type} after {m_Replica.Applied} moves, replay {replayMs:F0} ms ({m_Replica.Updates} updates), " +
                   $"{result.Iterations} iterations in {clock.ElapsedMilliseconds - (long)replayMs} ms{(stopped ? " (stopped)" : "")}, best {result.Root[0].Key}");
         }
     }

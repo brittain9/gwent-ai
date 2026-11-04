@@ -1,5 +1,5 @@
 {
-  "about": "Hand-built states that exercise the class-B rule; GwentAI.Tests/ClassBTests.cs checks GwentAI.Search.ClassB.Is against this list. Hands are cards in hand without the leader. Each case after the first flips one condition of the base state.",
+  "about": "Hand-built states for the class-B rule. GwentAI.Tests/ClassBTests.cs checks GwentAI.Search.ClassB.Is against these cases. Hands are cards in hand without the leader. Each case after the first flips one condition of the base state.",
   "base": { "round": 2, "crownsMover": 1, "crownsOpponent": 0, "passedMover": false, "handMover": 4, "handOpponent": 5 },
   "cases": [
     { "name": "base: one card fewer", "flips": "none", "state": {}, "classB": true },

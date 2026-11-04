@@ -16,6 +16,17 @@ namespace GwentAI.Tests
     {
     }
 
+    public sealed class CardRolesFactAttribute : FactAttribute
+    {
+        public CardRolesFactAttribute()
+        {
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "card-fixtures", "roles.json")))
+            {
+                Skip = "run setup to generate the optional client card table";
+            }
+        }
+    }
+
     // Files, rather than embedded client data, exercise the runtime loader.
     // Synthetic client fingerprints keep these unit tests engine-free.
     public sealed class CardDataFixture : IDisposable
@@ -34,6 +45,11 @@ namespace GwentAI.Tests
             File.WriteAllText(Engine, "synthetic engine");
             File.WriteAllText(Definitions, "synthetic card definitions");
             string source = Path.Combine(AppContext.BaseDirectory, "card-fixtures");
+            if (!File.Exists(Path.Combine(source, "roles.json")))
+            {
+                Write("{\"cards\":{}}", new JObject { ["roles_sha256"] = Hash("{\"cards\":{}}"), ["cards"] = new JObject() }.ToString());
+                return;
+            }
             // Setup writes and hashes LF text, whatever the checkout's line endings.
             string roles = File.ReadAllText(Path.Combine(source, "roles.json")).Replace("\r\n", "\n");
             string numbers = Path.Combine(source, "answer-params.json");

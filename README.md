@@ -41,36 +41,47 @@ hand. This project replaces it.
   which known 2018 deck you are most likely playing, given the cards seen so
   far. An opponent model, fitted on recorded games, makes the imagined
   opponent keep its gold cards and answer threats the way real players do.
-- **Learned parts.** A small policy network suggests which moves to try
-  first. A small value network, trained on games, scores the positions where
-  the search stops looking ahead, once the game reaches round 2, as a chance
-  to win the match. In round 1 a small logistic model, fitted on games, does
-  that.
-- **Fair play.** It sees only what a human in its seat would see, and it
-  uses the game's own rules engine, so every card works as it did in 2018.
-- **Emotes.** The opponent uses the game's taunts like a person: silent in
-  about half the games, a taunt or two in most of the rest, chatty in one
-  game in ten. Set `GWENT_AI_EMOTES=0` before starting the session to turn
-  them off.
-- **Arena, an early version.** The game's arena screens work against it: a
-  free ticket, a draft of 26 cards, a leader, and a run that ends at 9 wins
-  or 3 losses. The AI drafts at random, so its arena decks lack the synergy
-  of its Practice decks and it is easier to beat there. A later release can
-  teach it to draft for a plan. There is no rewards screen, and you get one
-  new ticket each time the game starts. Set `GWENT_AI_ARENA=0` to turn it
-  off. Emotes and arena are tested on Linux and macOS.
-- **Decks and time.** It plays the decks of the 2018 ladder, a different one
-  each match, and thinks for about 10 seconds on a normal move and up to 30
-  on a hard one. More processor cores make it stronger.
+- **Learned parts.** A policy network guides which moves the search tries
+  first. A value network scores positions from round 2 onward; round 1 uses
+  a simpler position scorer. This release updates both learned components
+  compared with the previous release.
+- **Fair play.** It sees its own hand and public events. Its guesses about
+  your hidden cards come from known deck lists and the cards revealed so
+  far. It does not know every card you put in a custom deck.
+- **More ways to play.** Practice and Arena work out of the box. Optional
+  difficulty levels, mirror decks, local Casual games and a coach let you
+  change the challenge. Named rivals keep a local record of your matches.
+- **More character.** Optional opponent profiles and personalities give
+  the AI a name, look, replies to your emotes and reactions to the board.
+  A good-game exchange is available at the end of local matches. These
+  presentation features do not choose its cards.
+- **Arena.** Draft through the game's own screens and play a local run.
+  The default opponent still drafts randomly. Optional rated drafters weigh
+  card value and synergy; they do not establish expert Arena play.
+- **Decks and time.** It draws from the credited 2018 deck roster and
+  searches with several helper processes. At the default think time, clear
+  decisions can stop around 10 seconds and hard decisions can use up to
+  30 seconds. Actual speed depends on your processor.
+
+Press **F9 between games** to adjust the available settings. See
+[Playing and features](docs/install/playing.md) for the new modes and
+[settings](docs/install/options.md) for defaults and enable commands.
 
 ## How strong
 
-This is still an early release. The AI won 30 out of 30 games against the
-built-in AI—a 100% win rate in that test. It can punish mistakes and
-experimental play, but you can still beat it with a strong deck you know
-well.
-Release 0.4.0 plays with the same AI as 0.3.0. Release 0.3.0 against the
-release before it, head to head: [results/v0.3.0.md](results/v0.3.0.md).
+This is still an early release. An earlier version won 30 of 30 games
+(100%; 95% range 88.6% to 100%) against the built-in AI on 7 October 2026.
+It can punish mistakes and experimental play, but a strong player with a
+familiar deck can beat it.
+
+The final policy update in this release scored **+24 Elo** (descriptive 95%
+range +7 to +41) against the immediately preceding build over **1,160 games
+in 580 seat-swapped pairs**, at 6,000 simulations per move on 4 November
+2026. This compares that policy update, not the complete release against
+the previous public release. It does not establish a gain at your machine's
+think time or on unfamiliar decks. The test used the native engine; the
+download uses managed client-engine workers and was not the player tested
+in that comparison. [Measurement and limits](results/v0.5.0.md).
 
 ## Play against it
 
@@ -114,8 +125,9 @@ or [macOS build steps](docs/install/macos.md#build-from-source).
 [Settings](docs/install/options.md) include the think time.
 [Architecture](docs/install/architecture.md) explains how the code is organised.
 
-Release 0.4.0 is tested on Linux (Fedora), where the AI is developed, and
-on macOS (Apple silicon). Windows 11 was tested for 0.2.0.
+The current build has been exercised on Linux (Fedora). Earlier releases
+were tested on macOS (Apple silicon); Windows 11 was tested for 0.2.0.
+The new features have not all been checked on macOS or Windows.
 
 ## What is in the project
 

@@ -14,11 +14,12 @@ The client asks for its configuration under its game version and data secret,
 which it holds in the Settings asset of Gwent_Data/resources.assets; they are
 read from there, so nothing derived from the game is kept in this project. The
 response bodies are those of Somnia41205's server (MIT, server/LICENSE),
-byte for byte, except the shop's free arena ticket (server/docs/arena.md).
+byte for byte, except the shop's free arena ticket (server/docs/arena.md;
+the setup tests check their hashes).
 
 card_definitions/prices (crafting, milling and transmutation costs per
 rarity) is the one response the client cannot supply. It is copied from
-server/Nginx/html when that file is present; otherwise
+server/Nginx/html when that file is present (this source tree); otherwise
 the response holds no prices, {"base_prices": [], "price_overrides": []}.
 The client asks for it during login (state 1007, InitializeCardPrices) and
 sends the player back to the start of login when the request fails; it

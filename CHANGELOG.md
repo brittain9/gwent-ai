@@ -4,6 +4,76 @@ Notable changes to the project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-11-04
+
+An updated opponent, new ways to practise, and more character in local games.
+Practice and Arena remain enabled by default. The new modes and presentation
+options below are opt-in; [playing.md](docs/install/playing.md) shows how to
+turn them on.
+
+### Added
+
+- An in-game settings page: press **F9 between games** to change think
+  time, emotes, opponent looks, Arena drafting and coach options. Changes
+  that need a restart are marked on the page.
+- Four difficulty levels: Easy, Normal, Hard and Impossible. They use the
+  same opponent with different search budgets; Easy also varies its choice
+  among promising moves. Their names describe settings, not certified
+  human skill levels.
+- Mirror decks for an equal-list match, and Surprise mode for a draw from
+  the wider roster with a faction chosen evenly.
+- A coach for Practice and local Casual games. It searches from your seat,
+  suggests a move on **H**, can show timed hints, and gives a short review.
+  It needs search workers. Its suggestions and mistake labels are search
+  estimates, not ground truth; Arena is not coached.
+- Optional opponent profiles with generated handles and cosmetics, and
+  polite, quiet, cocky or friendly personalities. Personalities reply to
+  emotes, react to visible board events and vary their pauses.
+- Named recurring rivals, with a local match record, rating, streaks and
+  achievements. These are local scores, not an online ranking.
+- Local Casual games from the multiplayer menu, against the same AI, plus
+  an optional end-screen good-game exchange. Neither provides online
+  matchmaking or rewards.
+- Optional rated Arena drafters that consider card value and synergy,
+  alongside the existing random drafter.
+
+### Changed
+
+- Updated the policy network that guides search and the value network
+  that judges positions from round 2 onward.
+- Search considers additional positions beside units whose effects depend
+  on their neighbours.
+- The final policy update measured +24 Elo (descriptive 95% range +7 to
+  +41) against its immediately preceding build in 1,160 games / 580
+  seat-swapped pairs at 6,000 simulations per move, 4 November 2026.
+  This is not a direct comparison with the previous public release.
+  [Full result and limits](results/v0.5.0.md).
+
+### Fixed
+
+- Interrupted local games retain a partial record instead of being lost
+  when the game is left or the client shuts down.
+- Search decisions are snapshotted before records are written, avoiding
+  changes to a decision while its record is being saved.
+- Improved handling of worker replies, Practice setup and Arena result
+  submission failures.
+
+### Known limits
+
+- The measured policy gain uses familiar constructed decks and a fixed
+  simulation budget. Improvement at normal think times, on custom decks,
+  or in Arena remains unmeasured.
+- Opponent deck guesses have finite list support. Recognising an
+  archetype does not reveal your exact deck or substitutions.
+- Random drafting is still the Arena default. Rated drafting is optional;
+  expert drafting and robust play across arbitrary decks are not established.
+- Arena still has no complete rewards screen. It may wait or time out at
+  the end of a run; restart the client to obtain the next ticket.
+- The downloadable workers use the managed client engine. More search
+  work within the same time is hardware dependent.
+- The new features have not all been checked on macOS or Windows. Earlier
+  platform checks do not certify this complete release on those systems.
+
 ## [0.4.0] - 2026-10-18
 
 Same AI as 0.3.0, with emotes, arena mode and a Windows setup fix.

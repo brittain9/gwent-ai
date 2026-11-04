@@ -4,11 +4,13 @@ using System.Text;
 
 namespace GwentAI.Sim
 {
-    // The text of the two oracle files written beside the action trace: the
-    // legal actions at each decision and the state dump. Engine-free, so the
-    // formats have golden tests (GwentAI.Tests/OracleFormatTests.cs).
+    // The text of the two oracle files the native engine's identity ladder
+    // reads beside the action trace (the search design
+    // section 3.3 and its "K decided" addendum). Engine-free, so the formats
+    // have golden tests (GwentAI.Tests/OracleFormatTests.cs). The Rust harness
+    // (engine/src/trace.rs) writes the same bytes; the memo is the contract.
     //
-    // The formats:
+    // Section 3.3, quoted:
     //   ID.legal: "One line per request delivered to a seat that decides.
     //   <request id> <type> <player>: followed by the Actions.Legal keys in
     //   list order, separated by ' | '. Both the grouped-plays and the

@@ -160,6 +160,19 @@ namespace GwentAI.Search
                     set.Add((string)role);
                 }
                 data.Roles[id] = set;
+                if (value["tutor_scope"] is JArray scopes &&
+                    System.Linq.Enumerable.Any(scopes, scope => (string)scope == "named" || (string)scope == "category"))
+                {
+                    if (!(value["tutor_targets"] is JArray tutorTargets))
+                    {
+                        throw new InvalidDataException("AI tutor card data is incomplete; rerun setup to regenerate it from your client");
+                    }
+                    data.ArenaTutorTargets[id] = new List<int>();
+                    foreach (JToken target in tutorTargets)
+                    {
+                        data.ArenaTutorTargets[id].Add((int)target);
+                    }
+                }
                 HashSet<string> payoffs = new HashSet<string>();
                 foreach (JToken payoff in Items(value["payoffs"]))
                 {
@@ -222,6 +235,18 @@ namespace GwentAI.Search
                         effects.Add(TokenEffect.Parse(entry));
                     }
                     data.Weather[token.Name] = effects;
+                }
+            }
+            if (local != null && (string)local["roles_sha256"] == Sha256(json) && local["arena_categories"] is JObject categories)
+            {
+                foreach (JProperty card in categories.Properties())
+                {
+                    List<string> tags = new List<string>();
+                    foreach (JToken category in card.Value)
+                    {
+                        tags.Add((string)category);
+                    }
+                    data.ArenaCategories[int.Parse(card.Name, System.Globalization.CultureInfo.InvariantCulture)] = tags;
                 }
             }
             return data;
@@ -321,6 +346,8 @@ namespace GwentAI.Search
         public sealed class Data
         {
             public readonly Dictionary<int, HashSet<string>> Roles = new Dictionary<int, HashSet<string>>();
+            public readonly Dictionary<int, List<int>> ArenaTutorTargets = new Dictionary<int, List<int>>();
+            public readonly Dictionary<int, List<string>> ArenaCategories = new Dictionary<int, List<string>>();
             public readonly Dictionary<int, HashSet<string>> Payoffs = new Dictionary<int, HashSet<string>>();
             public readonly Dictionary<int, List<AnswerKind>> Answers = new Dictionary<int, List<AnswerKind>>();
             public readonly Dictionary<int, List<ExposureTag>> Exposure = new Dictionary<int, List<ExposureTag>>();

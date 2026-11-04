@@ -3,7 +3,8 @@
 The client's arena (Multiplayer, Arena tile) runs against this server up to
 a drafted deck and an encounter screen. A run is a quest of type `arena`; the
 deck is a quest deck drafted one pick at a time. The code is
-`server/deploy/arena.py`; `server/deploy/server.py` routes to it.
+`server/deploy/arena.py`; `server/deploy/server.py` routes to it. Tests:
+`scripts/tests/test_server_arena.py`.
 
 ## What the client does, step by step
 
@@ -39,9 +40,10 @@ recognises it because every choice is a leader.
 Read from the client: the step and choice shapes, the leader-last order
 (`GwentUnity.Tests.ArenaDeckGenerator` puts the leader set last), the arena
 rule set (`ArenaDeckValidatorRuleSet`: no gold or silver totals, no faction
-limit). Not in the client's code: the beta's randomization data (a Unity
-asset), so 26 picks, 4 choices, the tier mix and 9 wins / 3 losses are this
-server's choice; they are not verified against the beta's servers.
+limit). Not in the decompile: the beta's randomization data (a Unity asset),
+so 26 picks, 4 choices, the tier mix and 9 wins / 3 losses are this server's
+choice (LegacyGwent's rebuild also drafts 26 cards and a leader); they are not
+verified against the beta's servers.
 
 ## Endpoints for the mod
 
@@ -51,7 +53,7 @@ host; the same handler as `/internal/user_battle_deck/{uid}`).
 | Request | Body | Answer |
 |---|---|---|
 | `GET /internal/arena/{uid}` | none | the active run, else the last run; 404 when the user has none |
-| `POST /internal/arena/{uid}/result` | `{"won": true, "opponent_name": "GwentAI"}` | the updated run; 409 when no run is active or the draft is unfinished |
+| `POST /internal/arena/{uid}/result` | `{"won": true, "opponent_name": "Opponent"}` | the updated run; 409 when no run is active or the draft is unfinished |
 | `POST /internal/arena/{uid}/retire` | none | the run, state `abandoned`; 409 when no run is active |
 
 The run object:
@@ -61,8 +63,13 @@ The run object:
  "state": "active", "draft_step": 27, "total_steps": 27,
  "wins": 1, "losses": 0, "max_wins": 9, "max_losses": 3,
  "deck": {"leader": 13110100, "cards": [15231100, "... 26 ids"]},
- "opponents": [{"username": "GwentAI", "player_result": "win"}]}
+ "offers": [[15231100, 11210100, 20022000, 14220200], "... 27 offers, the leaders last"],
+ "opponents": [{"username": "Opponent", "player_result": "win"}]}
 ```
+
+`offers` holds every step's choices, drawn when the run starts; the deck's
+cards are the picks in step order. The mod writes both into the game record
+of every arena game (`arena.human_draft`, template ids; `GwentAI/Practice/ArenaMatch.cs`).
 
 `state` is `active`, `complete`, `failed` or `abandoned`. The deck is also
 in the client: `ArenaData.DeckData` (`GOGArenaDataRetriever.GetArenaData()`).

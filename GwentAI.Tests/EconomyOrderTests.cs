@@ -23,14 +23,14 @@ namespace GwentAI.Tests
             return EconomyOrder.Choose(new List<TieCandidate>(ranked), round, gap);
         }
 
-        [Fact]
+        [CardRolesFact]
         public void AfterWinningRoundOneATiedPassBeatsACard()
         {
             // Clan Corsair 0.519 against pass 0.514 in round 2.
             Assert.Equal(1, Choose(EconomyRound.SecondAfterWin, 0.01, Step(EconomyStep.Bronze, 900, 0.519), Step(EconomyStep.Pass, 800, 0.514)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void AStepOutsideTheGapIsNotTied()
         {
             Assert.Equal(0, Choose(EconomyRound.SecondAfterWin, 0.01, Step(EconomyStep.Bronze, 900, 0.53), Step(EconomyStep.Pass, 800, 0.514)));
@@ -39,14 +39,14 @@ namespace GwentAI.Tests
             Assert.Equal(1, Choose(EconomyRound.SecondAfterWin, 0.03, Step(EconomyStep.Bronze, 10000, 0.506), Step(EconomyStep.Pass, 4800, 0.484)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void ARarelyVisitedStepIsNotTied()
         {
             Assert.Equal(0, Choose(EconomyRound.SecondAfterWin, 0.05, Step(EconomyStep.Bronze, 1000, 0.52), Step(EconomyStep.Pass, 249, 0.53)));
             Assert.Equal(1, Choose(EconomyRound.SecondAfterWin, 0.05, Step(EconomyStep.Bronze, 1000, 0.52), Step(EconomyStep.Pass, 250, 0.53)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void RoundOneKeepsTheLeaderAndGoldsForLater()
         {
             // The leader on turn 1 at 0.577 against a bronze at 0.570.
@@ -55,14 +55,14 @@ namespace GwentAI.Tests
             Assert.Equal(1, Choose(EconomyRound.First, 0.01, Step(EconomyStep.Gold, 2000, 0.577), Step(EconomyStep.Silver, 1500, 0.575)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void EquallyCheapStepsKeepTheMostVisited()
         {
             Assert.Equal(1, Choose(EconomyRound.First, 0.01,
                 Step(EconomyStep.Leader, 2000, 0.577), Step(EconomyStep.Bronze, 1500, 0.575), Step(EconomyStep.Bronze, 1400, 0.576)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void RoundOnePassAtEvenCardsIsNeitherPlayedNorReplaced()
         {
             // No new concession at even cards, and no change to an existing one.
@@ -72,14 +72,14 @@ namespace GwentAI.Tests
             Assert.Equal(0, Choose(EconomyRound.First, 0.01, Step(EconomyStep.Pass, 2000, 0.577), Step(EconomyStep.Bronze, 1500, 0.576)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void RoundOnePassWithMoreCardsKeepsTheCardAdvantage()
         {
             // The leader at 7-6 cards, pass tied.
             Assert.Equal(1, Choose(EconomyRound.FirstWithMoreCards, 0.01, Step(EconomyStep.Leader, 2000, 0.577), Step(EconomyStep.Pass, 1500, 0.576)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void ADrawTwoSpyBeatsABronzeInATieAndLosesToAPass()
         {
             // The spy nets a card, so it ranks between a pass and a bronze.
@@ -93,7 +93,7 @@ namespace GwentAI.Tests
             Assert.Equal(0, Choose(EconomyRound.None, 0.03, Step(EconomyStep.Silver, 900, 0.52), Step(EconomyStep.Spy, 600, 0.52)));
         }
 
-        [Fact]
+        [CardRolesFact]
         public void TheFiveDrawTwoSpiesAreTheSpiesThatDraw()
         {
             foreach (int id in new[] { 122203, 132204, 142203, 152214, 162210 })
@@ -107,7 +107,7 @@ namespace GwentAI.Tests
             }
         }
 
-        [Fact]
+        [CardRolesFact]
         public void OtherRoundsKeepTheSearchChoice()
         {
             Assert.Equal(0, Choose(EconomyRound.None, 0.05, Step(EconomyStep.Leader, 2000, 0.577), Step(EconomyStep.Pass, 1500, 0.576)));

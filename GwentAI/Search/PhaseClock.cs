@@ -36,6 +36,23 @@ namespace GwentAI.Search
         RolloutPlayable,
         RolloutPositions,
         RolloutPolicy,
+        // GWENT_NATIVE=1: the time inside each seam call (NativeEngine.Check
+        // with a start), leaves of the phases above.
+        SeamClone,
+        SeamDeterminize,
+        SeamRun,
+        SeamRequests,
+        SeamLegal,
+        SeamApply,
+        SeamPlayable,
+        SeamPositions,
+        SeamRequestInfo,
+        SeamView,
+        SeamZone,
+        SeamResult,
+        SeamEncode,
+        SeamPlayout,
+        SeamSearch,
         Count,
     }
 

@@ -6,36 +6,62 @@ using Xunit;
 
 namespace GwentAI.Tests
 {
-    // The value net the AI embeds has its static template columns zeroed and
-    // filled from the card table at load (ValueModel). The client is not
-    // here, so the card table is read back from the fitted file's own static
-    // columns through the layout TemplateColumns documents: the fill must
-    // reproduce the file byte for byte, and a card the table lacks must be
-    // refused. The file's bytes decide the outputs of the net, so equal bytes
-    // are equal outputs.
-    //
-    // The fitted nets (data/eval) are optional fixtures: the tests that need
-    // one skip when it is absent, and the ones on the AI's own net
-    // (data/model/fta.vnet) always run.
+    // Invented template rows test the static-column layout, stripping,
+    // runtime refill and ensemble containers without client card data.
     public class ValueModelTests
     {
         private const int HeaderInts = 12;
 
-        // A test that needs a fitted net (data/eval); it skips without one.
-        private sealed class FittedNetFactAttribute : FactAttribute
-        {
-            public FittedNetFactAttribute(string name = "fta.vnet")
-            {
-                if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "model-fixtures", name)))
-                {
-                    Skip = $"{name}, an optional fitted net, is absent";
-                }
-            }
-        }
-
         private static byte[] Fixture(string name)
         {
-            return File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "model-fixtures", name));
+            if (name == "ensemble.vnet")
+            {
+                byte[] member = Fixture("synthetic.vnet");
+                using (MemoryStream stream = new MemoryStream())
+                using (BinaryWriter writer = new BinaryWriter(stream))
+                {
+                    foreach (int value in new[] { ValueModel.Magic, ValueModel.FullStateVersion, 1, 0, 2, 0 })
+                    {
+                        writer.Write(value);
+                    }
+                    for (int index = 0; index < 2; index++)
+                    {
+                        writer.Write(member.Length);
+                        writer.Write(member);
+                    }
+                    return stream.ToArray();
+                }
+            }
+            const int vocab = 8, inputs = 24;
+            using (MemoryStream stream = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(stream))
+            {
+                foreach (int value in new[] { ValueModel.Magic, ValueModel.FileVersion, 1, vocab, 1, inputs, 1, 1, 1, 1, 1, 1 })
+                {
+                    writer.Write(value);
+                }
+                for (int row = 0; row < vocab; row++)
+                {
+                    writer.Write(row < 2 ? row : 9000 + row);
+                }
+                for (int row = 0; row < vocab; row++)
+                {
+                    for (int column = 0; column < inputs - ValueModel.StaticColumns; column++)
+                    {
+                        writer.Write((float)(row + column) / 10);
+                    }
+                    float[] columns = row < 2 ? TemplateColumns.Marker(row)
+                        : TemplateColumns.Of(tier: 1, type: 2, faction: 4, power: 60, armor: 0, tokens: 0, availability: 1);
+                    foreach (float value in columns)
+                    {
+                        writer.Write(value);
+                    }
+                }
+                // Arbitrary trailing weights must survive a card-column rewrite.
+                writer.Write(0.123f);
+                byte[] full = stream.ToArray();
+                return name == "stripped-synthetic.vnet" ? ValueModel.Strip(full) : full;
+            }
         }
 
         private static int Int(byte[] bytes, int at)
@@ -102,10 +128,10 @@ namespace GwentAI.Tests
             return id => byId.TryGetValue(id, out float[] columns) ? columns : null;
         }
 
-        [FittedNetFact]
+        [Fact]
         public void TheStaticColumnsAreTheLastNineteenOfEveryRowAndNothingElseChanges()
         {
-            byte[] full = Fixture("fta.vnet");
+            byte[] full = Fixture("synthetic.vnet");
             byte[] stripped = ValueModel.Strip(full);
             int vocab, inputs, ids, table;
             Layout(full, out vocab, out inputs, out ids, out table);
@@ -129,36 +155,36 @@ namespace GwentAI.Tests
             }
         }
 
-        [FittedNetFact]
-        public void TheStrippedCopyTheBuildToolWritesIsTheOneTheLoaderReads()
+        [Fact]
+        public void StrippingPreservesTheSyntheticWeights()
         {
-            // data/model/fta.vnet is data/eval/fta.vnet with its static columns zeroed.
-            Assert.Equal(Fixture("shipped-fta.vnet"), ValueModel.Strip(Fixture("fta.vnet")));
+            // Both fixture forms have the same invented template table and weights.
+            Assert.Equal(Fixture("stripped-synthetic.vnet"), ValueModel.Strip(Fixture("synthetic.vnet")));
         }
 
-        [FittedNetFact]
+        [Fact]
         public void FillingAStrippedNetGivesBackTheFittedFile()
         {
-            byte[] full = Fixture("fta.vnet");
+            byte[] full = Fixture("synthetic.vnet");
             HashSet<int> templates;
             Func<int, float[]> table = CardTable(full, out templates);
             byte[] filled = ValueModel.Complete(ValueModel.Strip(full), table);
             Assert.Equal(full, filled);
-            Assert.Equal(full, ValueModel.Complete(Fixture("shipped-fta.vnet"), table));
+            Assert.Equal(full, ValueModel.Complete(Fixture("stripped-synthetic.vnet"), table));
         }
 
-        [FittedNetFact]
+        [Fact]
         public void FillingAFileThatHasItsColumnsChangesNothing()
         {
-            byte[] full = Fixture("fta.vnet");
+            byte[] full = Fixture("synthetic.vnet");
             HashSet<int> templates;
             Assert.Equal(full, ValueModel.Complete(full, CardTable(full, out templates)));
         }
 
-        [FittedNetFact("fs2.vnet")]
+        [Fact]
         public void AFullStateFileIsFilledMemberByMember()
         {
-            byte[] full = Fixture("fs2.vnet");
+            byte[] full = Fixture("ensemble.vnet");
             Assert.Equal(ValueModel.FullStateVersion, Int(full, 4));
             int members = Int(full, 16);
             Assert.True(members > 1);
@@ -174,9 +200,9 @@ namespace GwentAI.Tests
         }
 
         [Fact]
-        public void TheShippedNetHasNoStaticColumns()
+        public void TheStrippedSyntheticNetHasNoStaticColumns()
         {
-            byte[] shipped = Fixture("shipped-fta.vnet");
+            byte[] shipped = Fixture("stripped-synthetic.vnet");
             int vocab, inputs, ids, table;
             Layout(shipped, out vocab, out inputs, out ids, out table);
             Assert.True(inputs > ValueModel.StaticColumns);
@@ -188,9 +214,9 @@ namespace GwentAI.Tests
         }
 
         [Fact]
-        public void TheShippedNetIsFilledFromAnyCardTableThatHasItsTemplates()
+        public void TheStrippedSyntheticNetIsFilledFromAnyCardTableThatHasItsTemplates()
         {
-            byte[] shipped = Fixture("shipped-fta.vnet");
+            byte[] shipped = Fixture("stripped-synthetic.vnet");
             int vocab, inputs, ids, table;
             Layout(shipped, out vocab, out inputs, out ids, out table);
             float[] card = TemplateColumns.Of(tier: 1, type: 2, faction: 4, power: 60, armor: 0, tokens: 0, availability: 1);
@@ -206,7 +232,7 @@ namespace GwentAI.Tests
         [Fact]
         public void ACardTheTableLacksIsRefused()
         {
-            byte[] shipped = Fixture("shipped-fta.vnet");
+            byte[] shipped = Fixture("stripped-synthetic.vnet");
             int vocab, inputs, ids, table;
             Layout(shipped, out vocab, out inputs, out ids, out table);
             int dropped = Int(shipped, ids + 4 * 5);
@@ -220,10 +246,10 @@ namespace GwentAI.Tests
         {
             Func<int, float[]> any = id => new float[ValueModel.StaticColumns];
             Assert.Throws<InvalidDataException>(() => ValueModel.Complete(new byte[64], any));
-            byte[] truncated = Fixture("shipped-fta.vnet");
-            Array.Resize(ref truncated, 4000);
+            byte[] truncated = Fixture("stripped-synthetic.vnet");
+            Array.Resize(ref truncated, 64);
             Assert.Throws<InvalidDataException>(() => ValueModel.Complete(truncated, any));
-            byte[] newer = Fixture("shipped-fta.vnet");
+            byte[] newer = Fixture("stripped-synthetic.vnet");
             newer[4] = 9;
             Assert.Throws<InvalidDataException>(() => ValueModel.Complete(newer, any));
         }

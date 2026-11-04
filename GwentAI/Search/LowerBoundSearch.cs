@@ -40,18 +40,13 @@ namespace GwentAI.Search
                 return result;
             }
             Player seat = live.PlayerManager.GetPlayer(observer);
-            List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays);
+            List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots);
             Actions.RemoveEarlyPass(legal, seat, m_Settings);
             RootStat first = result.Root[0];
             RootChoice.Promote(result, index, request, seat, m_Settings, legal);
             RootStat chosen = result.Root[0];
-            result.TieBreak = $"lcb: {first.Key} {first.Visits} {Mean(first)} -> {chosen.Key} {chosen.Visits} {Mean(chosen)}";
+            result.TieBreak = $"lcb: {first.Key} {first.Visits} {first.MeanText()} -> {chosen.Key} {chosen.Visits} {chosen.MeanText()}";
             return result;
-        }
-
-        private static string Mean(RootStat stat)
-        {
-            return $"{Math.Round((decimal)stat.Mean, 3, MidpointRounding.AwayFromZero):F3}";
         }
     }
 }

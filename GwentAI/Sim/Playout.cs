@@ -36,11 +36,21 @@ namespace GwentAI.Sim
             return Clone(source, (players, id) => new RandomPlayer(players, id, random));
         }
 
-        // A copy whose seats are the factory's synchronous players.
-        public static Playout Clone(GameController source, Func<PlayerManager, EPlayerId, Player> seat)
+        // A copy whose seats are the factory's synchronous players. exact:
+        // repair the copy gaps RepairCopy leaves too (RepairCopyExact), as
+        // GWENT_CLONE_EXACT=1 does for every copy in the process; a search
+        // passes its agent's SearchSettings.CloneExact (:cx).
+        public static Playout Clone(GameController source, Func<PlayerManager, EPlayerId, Player> seat, bool exact = false)
         {
             long t0 = PhaseClock.Start();
-            Playout playout = new Playout(source.Clone());
+            GameController clonedGame;
+            // The client's targeting-history Copy reverses its list mapping and
+            // clears the source. Intercept it before Clone, not in a later repair.
+            using (exact || CloneExact ? HistoryCopyExact.Begin() : null)
+            {
+                clonedGame = source.Clone();
+            }
+            Playout playout = new Playout(clonedGame);
             PhaseClock.Stop(Phase.CloneEngine, t0);
             long t1 = PhaseClock.Start();
             GameController game = playout.Game;
@@ -71,7 +81,7 @@ namespace GwentAI.Sim
             // would never pass its next state change.
             game.CanAdvanceState = true;
             RepairCopy(source, game);
-            if (CloneExact)
+            if (exact || CloneExact)
             {
                 RepairCopyExact(source, game);
             }
@@ -150,20 +160,24 @@ namespace GwentAI.Sim
             }
         }
 
-        // GWENT_CLONE_EXACT=1 (default off): the copy gaps RepairCopy leaves,
-        // repaired too, so a copy's state dump (StateDump) equals its
-        // source's. Off, copies are the ones the search has always used.
+        // GWENT_CLONE_EXACT=1 (default off; the search design
+        // section 3.6): the copy gaps RepairCopy leaves, repaired too, so a
+        // copy's state dump (StateDump) equals its source's. Off, copies are
+        // the ones every default player so far searched on. The agent flag :cx
+        // (SearchSettings.CloneExact) turns it on for one agent's copies only,
+        // so both can play in one process.
         public const string CloneExactVariable = "GWENT_CLONE_EXACT";
         public static readonly bool CloneExact = Environment.GetEnvironmentVariable(CloneExactVariable) == "1";
 
         // Called with the source and the finished copy, before the copy plays:
-        // a clone check compares their state dumps here.
+        // the clone audit (headless host --self-test clone-exact) compares
+        // their state dumps here.
         public static Action<GameController, GameController> AfterClone;
 
         private static readonly MethodInfo s_SetTriggerInfo = AccessTools.PropertySetter(typeof(AbilityInstance), nameof(AbilityInstance.TriggerInfo));
         private static readonly MethodInfo s_SetBeingPlayed = AccessTools.PropertySetter(typeof(Card), nameof(Card.IsBeingPlayed));
 
-        // The copy gaps that RepairCopy does not repair:
+        // The gaps of section 2.7 that RepairCopy does not repair:
         // - 8: ListExt.MapReferences(List<Location>) clears its list and then
         //   loops to the cleared count, so BattleRestrictions.ForcePlayLocations
         //   and ForcedSelectionOptions.ValidLocations are empty in every copy.
@@ -174,13 +188,30 @@ namespace GwentAI.Sim
         //   distinct infos in the copy, and AbortForAll/AbortForAbility, which
         //   compare infos by reference, abort nothing there. The copy's
         //   instances are regrouped onto one clone per source info.
-        // - 12 (found by comparing state dumps): Card.Copy does not copy
+        // - 12 (found by the clone audit, 2026-10-14): Card.Copy does not copy
         //   IsBeingPlayed, so a card on the execution stack being played is
         //   seen by its new owner's side (Card.IsVisibleTo) and pops as moved,
         //   not played (PopCardFromExecutionStackAction), in the copy.
+        // - 13 (found by the native engine's M4 identity check, 2026-10-18):
+        //   CardManager.Copy (:58) sets the copy's AllCards only after
+        //   AllCards.CloneState returns, and Card.Copy (:232-235) clones the
+        //   card's PersistentVariables inside that loop, so CardVar.CopyContent
+        //   and CardListVar.CopyListContent look each card up in the copy's
+        //   still empty AllCards (new Card[64]) and keep null. A copy made while
+        //   such a variable holds a card loses it: She-Troll of Vergen (200534)
+        //   keeps the unit it chose in "Card", so a copy made while that unit
+        //   waits to be played never consumes it. Six more abilities keep a
+        //   card this way (122205 ToDraw, 132316 Attacker, 142208, 200098 and
+        //   200162 Card, 200294 CardPlayed). Each card's variables are copied
+        //   again in place now that the copy's cards exist; in place, because
+        //   AbilityInstance.Copy (:121) aliases Owner.PersistentVariables.
+        //   Nothing else that names a card is copied inside that loop: CardData,
+        //   CardTokens and CardPower call no GetCard, and BoardManager.Copy
+        //   (:59) and AbilityManager.Copy (the instances' temporary variables)
+        //   run after AllCards is set.
         // Gap 11 (DrawAction.Copy sets UseAllDeck from Random) is not a gap:
         // the method assigns UseAllDeck = drawAction.UseAllDeck again two
-        // lines later, and a copy's state dump shows no difference.
+        // lines later (decompile :78), and the clone audit finds no difference.
         private static void RepairCopyExact(GameController source, GameController copy)
         {
             BoardManager board = copy.CardManager.BoardManager;
@@ -199,6 +230,19 @@ namespace GwentAI.Sim
                 if (copyCards[i] != null && sourceCards[i] != null && copyCards[i].IsBeingPlayed != sourceCards[i].IsBeingPlayed)
                 {
                     s_SetBeingPlayed.Invoke(copyCards[i], new object[] { sourceCards[i].IsBeingPlayed });
+                }
+            }
+            for (int i = 0; i < copyCards.Length && i < sourceCards.Length; i++)
+            {
+                AbilityVariables copied = copyCards[i]?.PersistentVariables;
+                AbilityVariables original = sourceCards[i]?.PersistentVariables;
+                if (copied == null || original == null)
+                {
+                    continue;
+                }
+                for (int v = 0; v < copied.Variables.Count && v < original.Variables.Count; v++)
+                {
+                    copied.Variables[v].Copy(original.Variables[v], copy);
                 }
             }
             List<AbilityInstance> originals = source.AbilityManager.ActiveInstances;

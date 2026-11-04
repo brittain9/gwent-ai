@@ -7,8 +7,9 @@ using HarmonyLib;
 
 namespace GwentAI.Sim
 {
-    // The oracle files beside a traced game's ID.txt (the text is
-    // OracleFormat's):
+    // The native engine's oracle files beside a traced game's ID.txt
+    // (the search design section 3.3 and its
+    // "K decided" addendum; the text is OracleFormat's):
     //
     //   ID.legal  GWENT_TRACE_LEGAL=1: at every request delivered to a seat
     //             of the main game, the Actions.Legal keys the acting seat
@@ -22,9 +23,9 @@ namespace GwentAI.Sim
     // games are then the games of a host without this file. They write only
     // while a bench traces (BenchSession, --trace) and only for the main
     // game; search copies are skipped. On, they read the game and change
-    // nothing.
+    // nothing (the identity check with --env proves it per build).
     //
-    // The delivery point is inside ActionManager.ApplyAction,
+    // The delivery point is memo section 3.2's: inside ActionManager.ApplyAction,
     // right after the request's Apply() and before the seat's
     // OnRequestReceived. A postfix of ApplyAction would be too late: a
     // synchronous seat (RandomPlayer, rand-sm) has queued its answer by then.

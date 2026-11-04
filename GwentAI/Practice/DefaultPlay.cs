@@ -26,7 +26,7 @@ namespace GwentAI.Practice
         public const double Margin = 0.05;
         // The name of the policy net embedded as eval/policy.pnet, the PUCT
         // prior (PracticeBudget.LoadDefaultPrior).
-        public const string PolicyNet = "pol2";
+        public const string PolicyNet = "xi2w2";
         // The PUCT constant (SearchSettings.CPuct).
         public const double CPuct = 1;
         // Practice's adaptive budget: settled or immaterial decisions stop
@@ -40,7 +40,7 @@ namespace GwentAI.Practice
         // The value net that scores the search's leaf cuts, embedded as eval/value.vnet
         // (PracticeBudget.WithDefaultValueNet), and the round it scores from (0: at every
         // cut; the round evaluator before it).
-        public const string ValueNet = "fta";
+        public const string ValueNet = "xi1f";
         public const int NetFromRound = 2;
         // The softmax temperature of the policy prior while it is the embedded net
         // (SearchSettings.PriorTemperature); above 1 flattens the prior toward an even

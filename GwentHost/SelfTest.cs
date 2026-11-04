@@ -36,13 +36,53 @@ namespace GwentHost
             {
                 return OracleDumps.Run(name, client, outDir);
             }
+            if (name == "net-dump")
+            {
+                return NetDumps.Run();
+            }
+            if (name == "belief-dump" || name == "eval-dump")
+            {
+                return BeliefDumps.Run(name, client);
+            }
+            if (name == "search-dump")
+            {
+                return SearchDumps.Run(client);
+            }
+            if (name == "search-odr-native")
+            {
+                return SearchOdrNative.Run(client);
+            }
+            if (name == "placement-dump")
+            {
+                return PlacementDump.Run(client);
+            }
+            if (name == "native-replica")
+            {
+                return ReplicaDumps.Run(client);
+            }
+            if (name == "native-bits")
+            {
+                return ReplicaDumps.Bits(client);
+            }
+            if (name == "native-lifetime")
+            {
+                return ReplicaDumps.Lifetime(client);
+            }
+            if (name == "native-stale-step")
+            {
+                return ReplicaDumps.StaleStep(client);
+            }
+            if (name == "worker-client")
+            {
+                return WorkerClient.Run(client);
+            }
             if (name == "engine-pack")
             {
                 return EnginePackSelfTest.Run(client);
             }
             if (name != "ushort-indexof")
             {
-                Console.Error.WriteLine($"GwentHost: no self-test {name}; known: ushort-indexof, engine-pack, " + string.Join(", ", OracleDumps.Names));
+                Console.Error.WriteLine($"GwentHost: no self-test {name}; known: ushort-indexof, engine-pack, search-odr-native, placement-dump, native-replica, native-lifetime, native-bits, native-stale-step, worker-client, net-dump, belief-dump, eval-dump, search-dump, " + string.Join(", ", OracleDumps.Names));
                 return 2;
             }
             HarmonyLib.Harmony harmony = new HarmonyLib.Harmony("gwent-host-self-test");

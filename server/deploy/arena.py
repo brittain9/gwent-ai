@@ -15,7 +15,7 @@ tier; the 26 card tiers are a shuffled schedule of 9 gold, 8 silver and
 9 bronze, so every drafted deck has that mix whatever the player picks. Cards
 are drawn without replacement inside a run, from every faction. The client's
 own randomization data (GwentUnity.Tests.ArenaDeckGenerator reads a
-ScriptableObject) is not in the client's code, so these numbers are this server's
+ScriptableObject) is not in the decompile, so these numbers are this server's
 choice. Docs: server/docs/arena.md.
 """
 
@@ -357,6 +357,8 @@ def run_summary(run, uid):
         "max_wins": WINS_TO_COMPLETE,
         "max_losses": LOSSES_TO_FAIL,
         "deck": deck_summary(run),
+        # Every step's offer, so the mod can record the human's draft.
+        "offers": run["offers"],
         "opponents": run["opponents"],
     }
 

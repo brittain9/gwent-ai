@@ -13,7 +13,7 @@ namespace GwentAI.Search
     // every tree and worker, and the fairness re-check sees the same rule.
     // It reads only what the seat sees: its own hand, both crowns, hand
     // counts and the opponent's pass.
-    public class EconomyTieBreak : ISearch
+    public partial class EconomyTieBreak : ISearch
     {
         private readonly ISearch m_Search;
         private readonly SearchSettings m_Settings;
@@ -39,7 +39,7 @@ namespace GwentAI.Search
             {
                 return result;
             }
-            List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays);
+            List<GameAction> legal = Actions.Legal(request, seat, new List<string>(), m_Settings.GroupPlays, neighbourSlots: m_Settings.NeighbourSlots);
             Actions.RemoveEarlyPass(legal, seat, m_Settings);
             List<TieCandidate> candidates = result.Root.Select(stat => new TieCandidate
             {
@@ -53,7 +53,7 @@ namespace GwentAI.Search
             RootStat first = result.Root[0];
             RootChoice.Promote(result, index, request, seat, m_Settings, legal);
             RootStat chosen = result.Root[0];
-            result.TieBreak = $"{round}: {first.Key} {first.Visits} {Mean(first)} -> {chosen.Key} {chosen.Visits} {Mean(chosen)}";
+            result.TieBreak = $"{round}: {first.Key} {first.Visits} {first.MeanText()} -> {chosen.Key} {chosen.Visits} {chosen.MeanText()}";
             return result;
         }
 
@@ -70,12 +70,6 @@ namespace GwentAI.Search
                 default:
                     return EconomyRound.None;
             }
-        }
-
-        // As FairAgent prints root means: the same text on Mono and .NET.
-        private static string Mean(RootStat stat)
-        {
-            return $"{Math.Round((decimal)stat.Mean, 3, MidpointRounding.AwayFromZero):F3}";
         }
 
         private static EconomyStep Step(GameAction action, bool spyAware)

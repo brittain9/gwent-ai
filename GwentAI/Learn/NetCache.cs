@@ -7,7 +7,7 @@ namespace GwentAI.Learn
 {
     // The parsed weights of a net file, kept for the life of the process.
     // Parsing a policy net takes about 24 ms (widening, the template tables),
-    // and one host process plays thousands of games, each of which asks for
+    // and a bench plays thousands of games a process, each of which asks for
     // its nets again. The cache holds one parsed "master" per file content
     // and never evaluates it; a caller gets a Fresh() instance that shares
     // the master's immutable weights and owns its scratch buffers and

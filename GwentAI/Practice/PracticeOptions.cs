@@ -40,7 +40,7 @@ namespace GwentAI.Practice
         // How many times a failed answer is asked for again before the first
         // legal answer is played instead.
         int Retries { get; }
-        // The searched decisions, for the game record; null: none.
+        // A snapshot of the searched decisions, for the game record; null: none.
         List<DecisionStat> Stats { get; }
         // The game record's "agent" entry, given the search's.
         Dictionary<string, object> RecordAgent(Dictionary<string, object> search);
@@ -69,7 +69,8 @@ namespace GwentAI.Practice
         {
         }
 
-        public int Retries => 0;
+        // One more search, with the next seed, before the fallback.
+        public int Retries => 1;
 
         public List<DecisionStat> Stats => Agent.Stats;
 

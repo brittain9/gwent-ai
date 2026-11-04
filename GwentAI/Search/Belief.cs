@@ -22,8 +22,8 @@ namespace GwentAI.Search
     // game settings (which hold both real deck lists) are read for the
     // opponent's leader and the observer's own deck only. Abilities that
     // read a starting deck list see the guess (SearchPatches). RevealHand
-    // (a cheating reference) is the one exception.
-    public class Belief
+    // and RevealDeckList (cheating references) are the exceptions.
+    public partial class Belief
     {
         private readonly List<MetaDeck> m_Meta;
         // How much likelier a player keeps silvers (HandBias) and golds
@@ -59,6 +59,33 @@ namespace GwentAI.Search
         // and the unseen cards are drawn in a drafted deck's shape
         // (ArenaRandomDeck) in place of RandomDeck's constructed one.
         public bool ArenaDeck;
+        // With ArenaDeck: the unseen cards are drawn by a simulated draft
+        // (ArenaDraftSampler: four offers a step, the scored picker's choice,
+        // the seen cards kept) in place of a uniform fill, which fits a random
+        // drafter only. False: the uniform fill.
+        public bool ArenaDraftModel;
+        // With ArenaDraftModel: the simulated drafter's softmax temperature in
+        // rating points (ArenaDraftSampler, :adtT). 0: the scored picker's own
+        // choice, as :adraft alone.
+        public double ArenaDraftTemperature;
+        // Pegasus: the opponent's deck order is a sample too. When the
+        // opponent's deck holds a remembered card, after the transforms its
+        // cards are reordered as the observer's own deck is (ReorderDeck), so
+        // a card the engine put back at a random place (Ciri: Dash, Assire)
+        // is not drawn at its real place in every world. False: the
+        // opponent's deck cards keep their real places.
+        public bool ShuffleOpponentDeck;
+        // Created hidden cards are sampled from public creation history instead
+        // of the guessed deck list. Known copies keep their observed template;
+        // other created face-down cards use their creator's available ambush pool.
+        // An unseen creator uses the combined pool.
+        public bool CreatedFaceDown;
+        // Optional smoothed creator-pick frequencies replace uniform sampling.
+        // The opponent model selects the human or AI frequency table.
+        public bool WeightedFaceDown;
+        // Preserve an armed face-down card's Ambush token after template changes.
+        // Transform clears tokens, and an ambush triggers only while armed.
+        public bool ArmedFaceDown;
         // A drafted deck's tiers (ArenaDraft: 9.3 gold, 8.3 silver, 8.3
         // bronze on average), one copy of each card, any faction.
         private const int ArenaGolds = 9;
@@ -175,6 +202,24 @@ namespace GwentAI.Search
                     known[template.Id] = count + 1;
                 }
             }
+        }
+
+        // Reads the opponent's real deck list (the game settings' list, which
+        // the deck-list abilities read through SearchPatches) and the real
+        // templates of its hidden deck cards that are not recalled, sorted:
+        // the true remaining list, which every determinization deals to
+        // those cards in a fresh order. Read from the hidden cards
+        // themselves, not as the list minus the known cards, so a card
+        // transformed or created during the game counts as it is.
+        private static void RevealDeckList(GameController game, EPlayerId observer, Preparation prepared)
+        {
+            EPlayerId opponent = game.PlayerManager.GetOpponentPlayerId(observer);
+            BattleDeck list = game.GameInstance.Settings.GetPlayerSettings(opponent).Deck;
+            prepared.TrueList = list.Cards.GroupBy(card => card.TemplateId).ToDictionary(group => group.Key, group => group.Count());
+            prepared.TrueListName = list.Name;
+            prepared.TrueRemaining = game.CardManager.BoardManager.GetCardsInLocation(opponent, ELocation.Deck)
+                .Where(card => !card.IsVisibleTo(observer) && !prepared.Recalled.ContainsKey(card.Id))
+                .Select(card => card.Template.Id).OrderBy(id => id).ToList();
         }
 
         // Adds the opponent's deck cards the observer sees now to what it
@@ -360,7 +405,8 @@ namespace GwentAI.Search
         // with a sample from the belief:
         // - the opponent's unseen hand, deck and face-down (ambush) cards
         //   become the unseen rest of a guessed deck, in random order;
-        // - the observer's own deck is reshuffled;
+        // - the observer's own deck is reshuffled, and with
+        //   ShuffleOpponentDeck the opponent's deck is reordered;
         // - the random generator is re-seeded, since a copied generator
         //   would foretell draws and random effects.
         // Remembered (see Remember): hidden opponent cards the observer saw
@@ -394,21 +440,64 @@ namespace GwentAI.Search
             internal CardState[] OwnStates;
             // CopyRule, when a determinization first needs it.
             internal int? BronzeRule;
+            // ArenaDraftModel: the seed of this decision's pool of sampled
+            // decks (null: each determinization samples its own), and the
+            // pool, built when a determinization first needs it.
+            internal int? PoolSeed;
+            internal List<Dictionary<int, int>> DraftPool;
+            // RevealDeckList (SearchSettings.ListOracle, a cheating
+            // reference): the opponent's real deck list as the game settings
+            // hold it (what the deck-list abilities read), its name, and the
+            // real templates of the opponent's hidden deck cards, sorted (the
+            // true remaining list). Null for a belief that samples the list.
+            internal Dictionary<int, int> TrueList;
+            internal string TrueListName;
+            internal List<int> TrueRemaining;
+            // CreatedFaceDown: the opponent's created face-down cards the
+            // observer does not remember or name, by instance id, with the
+            // ambushes their creators can create (FaceDownGuess.Created); the
+            // named ones are in Recalled. Null with the flag off.
+            internal Dictionary<ushort, List<int>> Created;
         }
+
+        // The sampled decks one tree keeps for a decision (ArenaDraftModel).
+        public const int DraftPoolSize = 64;
 
         // revealHand (SearchSettings.HandOracle, a cheating reference): the
         // opponent's hidden hand and face-down cards count as recalled with
         // their real templates, so every determinization keeps them and fits
         // the guessed deck around them. The deck is still a sample.
-        public Preparation Prepare(GameController game, EPlayerId observer, IDictionary<ushort, int> remembered, bool revealHand = false)
+        // revealDeckList (SearchSettings.ListOracle, a cheating reference):
+        // the hand as above, and the opponent's deck list is the real one:
+        // every determinization gives the hidden deck cards the true
+        // remaining list's templates in a fresh order (RevealDeckList), and
+        // the deck-list abilities read the real list. The deck order and the
+        // random generator stay sampled as in the fair search.
+        public Preparation Prepare(GameController game, EPlayerId observer, IDictionary<ushort, int> remembered, bool revealHand = false, int? poolSeed = null,
+                                   bool revealDeckList = false)
         {
-            Preparation prepared = new Preparation { Shown = Shown(game, observer) };
+            Preparation prepared = new Preparation { Shown = Shown(game, observer), PoolSeed = poolSeed };
             prepared.Known = Known(game, observer, remembered, prepared.Shown, out Dictionary<Card, int> recalled);
-            if (revealHand)
+            if (revealHand || revealDeckList)
             {
                 RevealHand(game, observer, prepared.Known, recalled);
             }
+            List<FaceDownGuess.Trace> history = CreatedFaceDown ? CreationHistory(game, observer, recalled, remembered) : null;
+            if (CreatedFaceDown)
+            {
+                // After Known: a named card is recalled but not counted, as RevealHand treats a created card.
+                NameCreated(game, observer, history, recalled);
+            }
             prepared.Recalled = recalled.ToDictionary(entry => entry.Key.Id, entry => entry.Value);
+            if (revealDeckList)
+            {
+                RevealDeckList(game, observer, prepared);
+            }
+            if (CreatedFaceDown)
+            {
+                prepared.Created = CreatedCards(game, observer, history, prepared.Recalled,
+                                                creator => FaceDownGuess.Pool(creator, CreatedAmbushes(creator), WeightedFaceDown, SelfPlayStyle));
+            }
             if (PosteriorDecks)
             {
                 int leader = OpponentLeader(game, observer);
@@ -427,6 +516,10 @@ namespace GwentAI.Search
                 prepared.Fits = BestFits(game, observer, prepared.Known, out prepared.Mismatches);
             }
             prepared.OwnStates = CardStates(game.CardManager.BoardManager.GetLocation(observer, ELocation.Deck).Cards);
+            if (SearchContextDiagnostic.Enabled) SearchContextDiagnostic.Publish("belief-prepared", new Dictionary<string, object>
+            {
+                ["prepared"] = prepared, ["creationHistory"] = history, ["belief"] = this,
+            });
             return prepared;
         }
 
@@ -438,7 +531,13 @@ namespace GwentAI.Search
             Dictionary<int, int> known = prepared.Known;
             MetaDeck guess;
             int mismatches;
-            if (ArenaDeck)
+            if (prepared.TrueRemaining != null)
+            {
+                // The list oracle: no guess, the real list.
+                mismatches = 0;
+                guess = null;
+            }
+            else if (ArenaDeck)
             {
                 mismatches = prepared.Mismatches;
                 guess = null;
@@ -461,12 +560,17 @@ namespace GwentAI.Search
                 result.Deck = guess.Name;
                 deck = guess.Counts;
             }
+            else if (prepared.TrueRemaining != null)
+            {
+                result.Deck = prepared.TrueListName;
+                deck = prepared.TrueList;
+            }
             else
             {
                 result.Deck = null;
                 if (ArenaDeck)
                 {
-                    deck = ArenaRandomDeck(DeckSize(copy, opponent), known, random);
+                    deck = ArenaDraftModel ? DraftDeck(prepared, known, ArenaDraftTemperature, random) : ArenaRandomDeck(DeckSize(copy, opponent), known, random);
                 }
                 else
                 {
@@ -474,8 +578,11 @@ namespace GwentAI.Search
                     deck = RandomDeck(copy.PlayerManager.GetPlayer(opponent).FactionId, DeckSize(copy, opponent), known, prepared.BronzeRule.Value, random);
                 }
             }
-            List<int> unseen = Expand(Excess(deck, known));
-            Shuffle(unseen, random);
+            // The hidden cards' templates: the guessed list's unseen rest, or
+            // with the list oracle the true remaining list, in a fresh order
+            // either way.
+            List<int> unseen = prepared.TrueRemaining != null ? new List<int>(prepared.TrueRemaining) : Expand(Excess(deck, known));
+            DeckOrder.Shuffle(unseen, random);
 
             List<KeyValuePair<Card, int>> plan = new List<KeyValuePair<Card, int>>();
             List<Card> hidden = new List<Card>();
@@ -492,17 +599,17 @@ namespace GwentAI.Search
                 }
             }
             // Face-down cards are ambushes, so their guesses come from the
-            // ambush cards left unseen first.
+            // ambush cards left unseen first; with CreatedFaceDown, a created
+            // card's from its creator's ambushes (FaceDownGuess).
             foreach (Card card in faceDown)
             {
-                int index = unseen.FindIndex(id => Template(id).IsAmbush);
-                int template;
-                if (index >= 0)
+                List<int> created = null;
+                if (prepared.Created != null)
                 {
-                    template = unseen[index];
-                    unseen.RemoveAt(index);
+                    prepared.Created.TryGetValue(card.Id, out created);
                 }
-                else
+                int template = FaceDownGuess.Template(unseen, s_IsAmbush, created, random);
+                if (template == FaceDownGuess.Invent)
                 {
                     template = RandomTemplate(copy.PlayerManager.GetPlayer(opponent).FactionId, random, PoolKind.Ambush);
                     result.Invented++;
@@ -539,10 +646,18 @@ namespace GwentAI.Search
             {
                 plan.AddRange(ReshuffleOwnDeck(board.GetCardsInLocation(observer, ELocation.Deck), shown, random));
             }
-            result.Changed = Transform(copy, plan);
+            result.Changed = Transform(copy, plan, ArmedFaceDown);
             if (KeepDeckState)
             {
-                ReorderOwnDeck(ownDeck, shown, random);
+                ReorderDeck(ownDeck, shown, random);
+            }
+            // Without a remembered card in it, each place of the opponent's
+            // deck already holds a sampled template, and a reorder would
+            // change the random stream alone.
+            Location opponentDeck = board.GetLocation(opponent, ELocation.Deck);
+            if (ShuffleOpponentDeck && opponentDeck.Cards.Any(card => prepared.Recalled.ContainsKey(card.Id)))
+            {
+                ReorderDeck(opponentDeck, shown, random);
             }
             result.DeckStatesLost = Lost(prepared.OwnStates, CardStates(ownDeck.Cards));
             // The templates the opponent mulliganed away in an open mulligan
@@ -600,12 +715,20 @@ namespace GwentAI.Search
         // reacts to it: a card in hand or deck whose power drops to 0 (a unit
         // turned into a special) is queued for banishing. Every action the
         // transforms queue is dropped.
-        private static int Transform(GameController copy, List<KeyValuePair<Card, int>> plan)
+        //
+        // A transform resets every token, and the engine adds a template's
+        // Ambush token only when the card enters the board. armFaceDown
+        // (ArmedFaceDown): a card that held the Ambush token (an armed
+        // face-down card) gets the tokens the engine gives an ambush on the
+        // board back from its new template, so the sample's ambush can flip,
+        // and a face-down card its Lock, so a locked one cannot act.
+        private static int Transform(GameController copy, List<KeyValuePair<Card, int>> plan, bool armFaceDown)
         {
             List<AAction> queued = copy.ActionManager.Actions;
             HashSet<AAction> before = new HashSet<AAction>(queued);
             int instances = copy.AbilityManager.ActiveInstances.Count;
             int changed = 0;
+            List<KeyValuePair<Card, int>> armed = armFaceDown ? plan.Select(entry => new KeyValuePair<Card, int>(entry.Key, (int)entry.Key.Data.Tokens.Tokens)).ToList() : null;
             CardDefinition placeholder = new CardDefinition(Placeholder(), isPremium: false);
             foreach (KeyValuePair<Card, int> entry in plan)
             {
@@ -615,6 +738,17 @@ namespace GwentAI.Search
             foreach (KeyValuePair<Card, int> entry in plan)
             {
                 entry.Key.Transform(new CardDefinition(entry.Value, isPremium: false), EResetMode.All);
+            }
+            if (armed != null)
+            {
+                foreach (KeyValuePair<Card, int> card in armed)
+                {
+                    // A face-down card's Lock (FaceDownGuess.Relock), then CardData.OnCardMoved's tokens for a card
+                    // entering the board (FaceDownGuess.Rearm). The Lock goes first: adding a Lock strips Ambush
+                    // (CardTokens.HandleLockAdded).
+                    card.Key.Data.Tokens.Add((ECardToken)FaceDownGuess.Relock(card.Value, card.Key.Position.IsActive));
+                    card.Key.Data.Tokens.Add((ECardToken)FaceDownGuess.Rearm(card.Value, (int)card.Key.Template.Tokens));
+                }
             }
             queued.RemoveAll(action => !before.Contains(action));
             if (copy.AbilityManager.ActiveInstances.Count != instances)
@@ -660,39 +794,24 @@ namespace GwentAI.Search
                     free.Add(card);
                 }
             }
-            Shuffle(templates, random);
+            DeckOrder.Shuffle(templates, random);
             plan.AddRange(free.Select((card, i) => new KeyValuePair<Card, int>(card, templates[i])));
             return plan;
         }
 
         // The deck's order is unknown, its cards are not: each card keeps
-        // its state and moves. Cards an open choice shows (see Shown) and
-        // cards in motion keep their place; the rest are sorted, so the
-        // result depends on the seed and the cards alone, never on the real
-        // order, and shuffled into the other places. A draw takes the deck's first cards.
-        private static void ReorderOwnDeck(Location deck, Dictionary<ushort, int> shown, Random random)
+        // its state and moves (DeckOrder). Cards an open choice shows (see
+        // Shown) and cards in motion keep their place; the rest are sorted by
+        // template and id, so the result never depends on the real order. A
+        // draw takes the deck's first cards.
+        public static void ReorderDeck(Location deck, Dictionary<ushort, int> shown, Random random)
         {
-            List<int> places = new List<int>();
-            List<Card> free = new List<Card>();
-            for (int i = 0; i < deck.Cards.Count; i++)
-            {
-                Card card = deck.Cards[i];
-                // A card on its way out (in the execution stack, or dying)
-                // is tracked by its place: it stays, as the engine's own
-                // queries leave it out (Location.GetCards).
-                if (!shown.ContainsKey(card.Id) && !card.IsInExecutionStack && !card.IsWaitingToDie)
-                {
-                    places.Add(i);
-                    free.Add(card);
-                }
-            }
-            free.Sort((a, b) => a.Definition.TemplateId != b.Definition.TemplateId ? a.Definition.TemplateId.CompareTo(b.Definition.TemplateId)
-                                    : a.Id.CompareTo(b.Id));
-            Shuffle(free, random);
-            for (int k = 0; k < places.Count; k++)
-            {
-                deck.Cards[places[k]] = free[k];
-            }
+            // A card on its way out (in the execution stack, or dying) is
+            // tracked by its place: it stays, as the engine's own queries
+            // leave it out (Location.GetCards).
+            DeckOrder.Reorder(deck.Cards, card => shown.ContainsKey(card.Id) || card.IsInExecutionStack || card.IsWaitingToDie,
+                              (a, b) => a.Definition.TemplateId != b.Definition.TemplateId ? a.Definition.TemplateId.CompareTo(b.Definition.TemplateId)
+                                  : a.Id.CompareTo(b.Id), random);
             for (int i = 0; i < deck.Cards.Count; i++)
             {
                 deck.Cards[i].Position = new CardPosition(deck.PlayerId, ELocation.Deck, i);
@@ -804,20 +923,242 @@ namespace GwentAI.Search
             return list;
         }
 
-        private static void Shuffle<T>(List<T> list, Random random)
-        {
-            for (int i = list.Count - 1; i > 0; i--)
-            {
-                int j = random.Next(i + 1);
-                T swap = list[i];
-                list[i] = list[j];
-                list[j] = swap;
-            }
-        }
-
         private static CardTemplate Template(int id)
         {
             return GameSharedData.Instance.GetSharedRuntimeTemplate(id).Template;
+        }
+
+        private static readonly Predicate<int> s_IsAmbush = id => Template(id).IsAmbush;
+
+        // CreatedFaceDown: the game's history as the created-card rules read
+        // it (FaceDownGuess.Trace), as both clients see it: the spawns
+        // (CardSpawnedHistoryEntry), the plays and moves that show where a card
+        // went, and the targetings (CardTargetingHistoryEntry) that show what a
+        // creator copied. The template of a spawner or a target is read when
+        // the observer sees it now, or from what it remembers of it (recalled
+        // and remembered); a spawned card's template only while the observer
+        // sees it.
+        private static List<FaceDownGuess.Trace> CreationHistory(GameController game, EPlayerId observer, Dictionary<Card, int> recalled, IDictionary<ushort, int> remembered)
+        {
+            Dictionary<ushort, int> memory = remembered == null ? new Dictionary<ushort, int>() : new Dictionary<ushort, int>(remembered);
+            foreach (KeyValuePair<Card, int> entry in recalled)
+            {
+                memory[entry.Key.Id] = entry.Value;
+            }
+            Func<Card, int> seen = card => FaceDownGuess.SeenTemplate(card != null, card != null && card.IsVisibleTo(observer), () => card.Template.Id,
+                                                                      card == null ? (ushort)0 : card.Id, memory);
+            List<FaceDownGuess.Trace> history = new List<FaceDownGuess.Trace>();
+            foreach (AHistoryEntry entry in game.BattleHistory.Entries)
+            {
+                if (entry is CardSpawnedHistoryEntry spawn && spawn.Spawned != null)
+                {
+                    history.Add(new FaceDownGuess.Trace
+                    {
+                        Step = FaceDownGuess.Step.Spawn, Card = spawn.Spawned.Id, Spawner = spawn.Spawner == null ? (ushort)0 : spawn.Spawner.Id,
+                        Creator = seen(spawn.Spawner), Template = spawn.Spawned.IsVisibleTo(observer) ? spawn.Spawned.Template.Id : 0,
+                        FromHidden = InHandOrDeck(spawn.Position),
+                    });
+                }
+                else if (entry is CardPlayedHistoryEntry played && played.OriginalCard != null)
+                {
+                    history.Add(new FaceDownGuess.Trace
+                    {
+                        Step = FaceDownGuess.Step.Play, Card = played.OriginalCard.Id, FromHidden = InHandOrDeck(played.From), ToHidden = InHandOrDeck(played.To),
+                    });
+                }
+                else if (entry is CardMovedHistoryEntry moved && moved.Card != null)
+                {
+                    history.Add(new FaceDownGuess.Trace
+                    {
+                        Step = FaceDownGuess.Step.Move, Card = moved.Card.Id, FromHidden = InHandOrDeck(moved.From), ToHidden = InHandOrDeck(moved.To),
+                    });
+                }
+                else if (entry is CardTargetingHistoryEntry targeting && targeting.Source != null)
+                {
+                    history.Add(new FaceDownGuess.Trace
+                    {
+                        Step = FaceDownGuess.Step.Target, Card = targeting.Source.Id,
+                        Template = targeting.Targets != null && targeting.Targets.Count == 1 ? seen(targeting.Targets[0]) : 0,
+                    });
+                }
+            }
+            return history;
+        }
+
+        // The opponent's hidden hand, deck and face-down cards the observer
+        // does not remember.
+        private static List<Card> HiddenOpponentCards(GameController game, EPlayerId observer, ELocation locations, Func<Card, bool> recalled)
+        {
+            EPlayerId opponent = game.PlayerManager.GetOpponentPlayerId(observer);
+            return game.CardManager.BoardManager.GetCardsInLocation(opponent, locations).Where(card => !card.IsVisibleTo(observer) && !recalled(card)).ToList();
+        }
+
+        // CreatedFaceDown: the opponent's hidden created cards whose template
+        // public information fixes (FaceDownGuess.Named) join recalled, so
+        // every determinization keeps them and none takes a card of the
+        // guessed list.
+        private static void NameCreated(GameController game, EPlayerId observer, List<FaceDownGuess.Trace> history, Dictionary<Card, int> recalled)
+        {
+            List<Card> hidden = HiddenOpponentCards(game, observer, ELocation.Hand | ELocation.Deck | ELocation.Melee | ELocation.Ranged | ELocation.Siege,
+                                                    recalled.ContainsKey);
+            Dictionary<ushort, int> named = FaceDownGuess.Named(history, new HashSet<ushort>(hidden.Select(card => card.Id)), SpawnSourceOf);
+            foreach (Card card in hidden)
+            {
+                if (named.TryGetValue(card.Id, out int template))
+                {
+                    recalled[card] = template;
+                }
+            }
+        }
+
+        // CreatedFaceDown: the opponent's face-down cards that a pool creator
+        // made and the observer does not remember or name, with the ambushes
+        // their creators can create (FaceDownGuess.Created). The created card's
+        // own template is never read. ambushesOf gives a creator's pool
+        // (FaceDownGuess.Pool): the card data's ambushes, or with
+        // WeightedFaceDown repeated by pick count.
+        private static Dictionary<ushort, List<int>> CreatedCards(GameController game, EPlayerId observer, List<FaceDownGuess.Trace> history, Dictionary<ushort, int> recalled,
+                                                                  Func<int, List<int>> ambushesOf)
+        {
+            HashSet<ushort> faceDown = new HashSet<ushort>(HiddenOpponentCards(game, observer, ELocation.Melee | ELocation.Ranged | ELocation.Siege,
+                                                                               card => recalled.ContainsKey(card.Id)).Select(card => card.Id));
+            return faceDown.Count == 0 ? new Dictionary<ushort, List<int>>() : FaceDownGuess.Created(history, faceDown, ambushesOf);
+        }
+
+        private static bool InHandOrDeck(CardPosition position) => (position.Location & (ELocation.Hand | ELocation.Deck)) != 0;
+
+        // The ambushes a card's ability can create from a pool its card data
+        // fixes, in id order: every global pool node of its graph
+        // (GetCardsDefinitionsNode, as Isengrim: Outlaw's silver elves),
+        // filtered as the engine filters it (CardDefinitionHelper), with an
+        // input the graph connects to another node read as no filter, so the
+        // list holds every ambush the node can give. Empty for a card whose
+        // created card is a copy of a deck or board card (Dwarven Agitator,
+        // Avallac'h: The Sage): the card data does not fix it. 0, a creator
+        // the observer never saw: the ambushes every creator can create. Built
+        // once per card, from the shared templates; callers must not change
+        // the list.
+        private static readonly Dictionary<int, List<int>> s_CreatedAmbushes = new Dictionary<int, List<int>>();
+
+        internal static List<int> CreatedAmbushes(int creator)
+        {
+            lock (s_CreatedAmbushes)
+            {
+                if (!s_CreatedAmbushes.TryGetValue(creator, out List<int> ambushes))
+                {
+                    SortedDictionary<int, bool> found = new SortedDictionary<int, bool>();
+                    CardAbility ability = creator == 0 ? null : GameSharedData.Instance.GetSharedRuntimeTemplate(creator)?.Ability;
+                    if (creator == 0)
+                    {
+                        foreach (int template in GameSharedData.Instance.SharedRuntimeTemplates.Keys.Where(id => id != 0).ToList())
+                        {
+                            foreach (int ambush in CreatedAmbushes(template))
+                            {
+                                found[ambush] = true;
+                            }
+                        }
+                    }
+                    if (ability != null)
+                    {
+                        foreach (GetCardsDefinitionsNode node in ability.Nodes.OfType<GetCardsDefinitionsNode>())
+                        {
+                            foreach (CardDefinition definition in PoolOf(node))
+                            {
+                                if (Template(definition.TemplateId).IsAmbush)
+                                {
+                                    found[definition.TemplateId] = true;
+                                }
+                            }
+                        }
+                    }
+                    ambushes = s_CreatedAmbushes[creator] = found.Keys.ToList();
+                }
+                return ambushes;
+            }
+        }
+
+        // A pool node's cards with its fixed inputs (a connected input: no
+        // filter). Kind, availability and the category comparison take no
+        // connection in the engine.
+        private static List<CardDefinition> PoolOf(GetCardsDefinitionsNode node)
+        {
+            List<CardDefinition> pool = new List<CardDefinition>();
+            CardDefinitionHelper.FilterDefinitions(GameSharedData.Instance.SharedRuntimeTemplates.Values, pool,
+                                                   node.Availability.Value, node.Kind.Value,
+                                                   node.Faction.HasSource ? (EFactionId)0 : node.Faction.Value,
+                                                   node.Tier.HasSource ? (ECardTier)0 : node.Tier.Value,
+                                                   node.Type.HasSource ? (ECardType)0 : node.Type.Value,
+                                                   node.Tokens.HasSource ? (ECardToken)0 : node.Tokens.Value,
+                                                   node.PlayerSide.HasSource ? ELocation.Invalid : node.PlayerSide.Value,
+                                                   node.OpponentSide.HasSource ? ELocation.Invalid : node.OpponentSide.Value,
+                                                   node.Category.HasSource ? null : node.Category.Value,
+                                                   node.CategoryCompare.Value, premium: false,
+                                                   node.Definitions.HasSource ? null : node.Definitions.Value);
+            return pool;
+        }
+
+        // How a card's ability fixes the template of the cards it spawns
+        // (FaceDownGuess.SpawnKind), read from its graph: every spawn node
+        // (SpawnCardNode) must read one definition. Fixed: a definition with no
+        // source, or a variable the graph never sets (GetVarNode, no
+        // SetVarNode). TargetCopy: the definition of the first card a target
+        // request selected (GetCardDefinitionNode of CardListGetElementNode of
+        // RequestCardTargetsNode.SelectedTargets). Shared: two or more spawn
+        // nodes read it. Built once per card; the host self-test face-down
+        // checks every card it names against the real card.
+        private static readonly Dictionary<int, FaceDownGuess.SpawnSource> s_SpawnSources = new Dictionary<int, FaceDownGuess.SpawnSource>();
+
+        internal static FaceDownGuess.SpawnSource SpawnSourceOf(int creator)
+        {
+            lock (s_SpawnSources)
+            {
+                if (!s_SpawnSources.TryGetValue(creator, out FaceDownGuess.SpawnSource source))
+                {
+                    source = s_SpawnSources[creator] = ReadSpawnSource(GameSharedData.Instance.GetSharedRuntimeTemplate(creator)?.Ability);
+                }
+                return source;
+            }
+        }
+
+        private static FaceDownGuess.SpawnSource ReadSpawnSource(CardAbility ability)
+        {
+            FaceDownGuess.SpawnSource none = new FaceDownGuess.SpawnSource { Kind = FaceDownGuess.SpawnKind.None };
+            List<SpawnCardNode> spawns = ability == null ? new List<SpawnCardNode>() : ability.Nodes.OfType<SpawnCardNode>().ToList();
+            if (spawns.Count == 0)
+            {
+                return none;
+            }
+            object definition = spawns[0].Definition.ValueSource;
+            if (spawns.Any(spawn => !ReferenceEquals(spawn.Definition.ValueSource, definition)))
+            {
+                return none;
+            }
+            int fixedTemplate = 0;
+            if (definition == null)
+            {
+                List<int> templates = spawns.Select(spawn => spawn.Definition.Value.TemplateId).Distinct().ToList();
+                fixedTemplate = templates.Count == 1 ? templates[0] : 0;
+            }
+            else
+            {
+                GetVarNode variable = ability.Nodes.OfType<GetVarNode>().FirstOrDefault(node => ReferenceEquals(node.Out, definition));
+                if (variable != null && ability.GetVariable(variable.VarId) is CardDefinitionVar value &&
+                    !ability.Nodes.OfType<SetVarNode>().Any(node => node.VarId == variable.VarId))
+                {
+                    fixedTemplate = value.Value.TemplateId;
+                }
+            }
+            if (fixedTemplate != 0)
+            {
+                return new FaceDownGuess.SpawnSource { Kind = FaceDownGuess.SpawnKind.Fixed, Template = fixedTemplate };
+            }
+            GetCardDefinitionNode copied = definition == null ? null : ability.Nodes.OfType<GetCardDefinitionNode>().FirstOrDefault(node => ReferenceEquals(node.DV, definition));
+            CardListGetElementNode element = copied == null ? null : ability.Nodes.OfType<CardListGetElementNode>().FirstOrDefault(node => ReferenceEquals(node.DV, copied.DS.ValueSource));
+            if (element != null && ability.Nodes.OfType<RequestCardTargetsNode>().Any(node => ReferenceEquals(node.SelectedTargets, element.DS.ValueSource)))
+            {
+                return new FaceDownGuess.SpawnSource { Kind = FaceDownGuess.SpawnKind.TargetCopy };
+            }
+            return definition != null && spawns.Count > 1 ? new FaceDownGuess.SpawnSource { Kind = FaceDownGuess.SpawnKind.Shared } : none;
         }
 
         private enum PoolKind
@@ -892,6 +1233,19 @@ namespace GwentAI.Search
             Fill(deck, faction, Pool(faction, PoolKind.Bronze), Math.Max(size - DeckGolds - DeckSilvers, 0),
                  bronzeRule > 0 ? bronzeRule : 1, bronzeRule > 0 ? bronzeRule : BronzeCopies, random);
             return deck;
+        }
+
+        // ArenaDraftModel: one deck of the decision's pool by the
+        // determinization stream's draw; without a pool seed, a fresh sample.
+        private static Dictionary<int, int> DraftDeck(Preparation prepared, Dictionary<int, int> known, double temperature, Random random)
+        {
+            ArenaDraftSampler sampler = ArenaDecks.DraftSampler(temperature);
+            if (prepared.PoolSeed == null)
+            {
+                return sampler.Sample(known, random);
+            }
+            prepared.DraftPool = prepared.DraftPool ?? sampler.Pool(known, prepared.PoolSeed.Value, DraftPoolSize);
+            return ArenaDraftSampler.Draw(prepared.DraftPool, random);
         }
 
         // A drafted deck of the opponent's (public) size, holding every card

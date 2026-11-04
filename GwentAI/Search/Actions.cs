@@ -66,7 +66,7 @@ namespace GwentAI.Search
         Done = 8,
     }
 
-    public static class Actions
+    public static partial class Actions
     {
         public const string CardStep = "card ";
 
@@ -81,8 +81,12 @@ namespace GwentAI.Search
         // what it does see (a face-down play, a mulligan, a hidden pick), so
         // its tree does not split on cards it could not know. None: the
         // acting player's own view.
+        // NeighbourSlots (SearchSettings.NeighbourSlots, :nb): a play also
+        // lists the slots beside the player's own units that read their
+        // neighbours (RowSlots). Every caller that matches a step's key
+        // against a search's choice passes the search's setting.
         public static List<GameAction> Legal(ARequestAction request, Player player, ICollection<string> taken, bool groupPlays = false,
-                                             EPlayerId observer = 0)
+                                             EPlayerId observer = 0, bool neighbourSlots = false)
         {
             bool hidden = observer != 0 && observer != player.Id;
             List<GameAction> actions = new List<GameAction>();
@@ -99,7 +103,7 @@ namespace GwentAI.Search
                     }
                     if (card != null)
                     {
-                        AddPlays(actions, play, player, only: card, withPass: false, hidden);
+                        AddPlays(actions, play, player, only: card, withPass: false, hidden, observer, neighbourSlots);
                     }
                     else if (groupPlays)
                     {
@@ -107,7 +111,7 @@ namespace GwentAI.Search
                     }
                     else
                     {
-                        AddPlays(actions, play, player, only: null, withPass: true, hidden);
+                        AddPlays(actions, play, player, only: null, withPass: true, hidden, observer, neighbourSlots);
                     }
                     break;
                 case RequestMulliganAction mulligan:
@@ -148,9 +152,12 @@ namespace GwentAI.Search
         }
 
         // Where the card may go: each row's end positions, or every position
-        // for a card whose place in the row matters (see Positional). Fills
-        // `positions`.
-        public static void Positions(Card card, Player player, List<CardPosition> positions)
+        // for a card whose place in the row matters (see Positional). With
+        // neighbourSlots, also the slots beside the player's own units on
+        // the row that read their neighbours (RowSlots), seen from the
+        // viewer's side (0: the player's own); each slot is listed once, in
+        // the order GetAvailablePositions lists it. Fills `positions`.
+        public static void Positions(Card card, Player player, List<CardPosition> positions, bool neighbourSlots = false, EPlayerId viewer = 0)
         {
             positions.Clear();
             GameController game = player.CurrentGameController;
@@ -163,12 +170,50 @@ namespace GwentAI.Search
             for (int i = 0; i < positions.Count; i++)
             {
                 CardPosition position = positions[i];
-                if (player.Restrictions.CanPlayOnPosition(position) && (anywhere || IsRowEnd(rows, position)))
+                if (player.Restrictions.CanPlayOnPosition(position) &&
+                    (anywhere || IsRowEnd(rows, position) || (neighbourSlots && BesideOwnPositional(game, player, position, rows, viewer))))
                 {
                     positions[kept++] = position;
                 }
             }
             positions.RemoveRange(kept, positions.Count - kept);
+        }
+
+        // Whether the slot sits beside one of the player's own units that reads its neighbours
+        // (RowSlots.Keep): the units of a row the player does not own are the opponent's.
+        private static bool BesideOwnPositional(GameController game, Player player, CardPosition position, List<RowSpan> rows, EPlayerId viewer)
+        {
+            if (position.PlayerId != player.Id)
+            {
+                return false;
+            }
+            RowSpan span = rows[RowOf(rows, position)];
+            return RowSlots.Keep(position.Index, span.Lowest, span.Highest, new BoardRow(game, position, viewer == 0 ? player.Id : viewer), neighbourSlots: true);
+        }
+
+        // One row of the board as RowSlots reads it. A unit its viewer cannot see (a face-down
+        // ambush) counts as one that reads no neighbours, so the steps do not depend on a card
+        // the searching seat could not know.
+        private struct BoardRow : IRowUnits
+        {
+            private readonly GameController m_Game;
+            private readonly Location m_Row;
+            private readonly EPlayerId m_Viewer;
+
+            public BoardRow(GameController game, CardPosition position, EPlayerId viewer)
+            {
+                m_Game = game;
+                m_Row = game.CardManager.BoardManager.GetLocation(position.PlayerId, position.Location);
+                m_Viewer = viewer;
+            }
+
+            public int Count { get { return m_Row == null ? 0 : m_Row.NumCards; } }
+
+            public bool IsPositional(int index)
+            {
+                Card unit = m_Row.GetCard(index);
+                return unit != null && unit.IsVisibleTo(m_Viewer) && Positional(m_Game, unit.Template.Id);
+            }
         }
 
         // Whether a card's ability reads the cards beside it or places cards
@@ -264,8 +309,9 @@ namespace GwentAI.Search
         }
 
         private static void AddPlays(List<GameAction> actions, RequestPlayCardAction request, Player player, string only, bool withPass,
-                                     bool hidden)
+                                     bool hidden, EPlayerId observer, bool neighbourSlots)
         {
+            EPlayerId viewer = hidden ? observer : 0;
             List<Card> cards = PlayableCards(request, player, out bool canPass);
             if (canPass && withPass)
             {
@@ -280,7 +326,7 @@ namespace GwentAI.Search
                 {
                     continue;
                 }
-                Positions(card, player, positions);
+                Positions(card, player, positions, neighbourSlots, viewer);
                 foreach (CardPosition position in positions)
                 {
                     bool faceDown = hidden && card.Template.IsAmbush;
@@ -331,11 +377,12 @@ namespace GwentAI.Search
                 EarlyPassMargin = settings.EarlyPassMargin,
                 NoResign = settings.NoResign,
                 RootOnly = settings.PassRulesAtRoot,
+                CardLead = settings.EarlyPassCardLead,
             };
             return PassRules.Forbidden(new SeatPassPosition(player), rules, atRoot);
         }
 
-        private struct SeatPassPosition : IPassPosition
+        private struct SeatPassPosition : IPassPosition, ICardLeadPosition
         {
             private readonly Player m_Player;
 
@@ -350,6 +397,17 @@ namespace GwentAI.Search
             public int Lead { get { return m_Player.CurrentScore - m_Player.OpponentPlayer.CurrentScore; } }
             public int HandCount { get { return m_Player.GetCardsInLocation(ELocation.Hand).Count; } }
             public bool BeforeFirstPlay { get { return Actions.BeforeFirstPlay(m_Player); } }
+            public int OpponentHandCount { get { return m_Player.OpponentPlayer.GetCardsInLocation(ELocation.Hand).Count; } }
+            public int LeaderCount { get { return m_Player.GetCardsInLocation(ELocation.Leader, includeOnlyCardsThatCanBePlayed: true).Count; } }
+            public int OpponentLeaderCount { get { return m_Player.OpponentPlayer.GetCardsInLocation(ELocation.Leader, includeOnlyCardsThatCanBePlayed: true).Count; } }
+            public bool OpponentStarted
+            {
+                get
+                {
+                    RoundInfo round = m_Player.CurrentGameController.RoundManager.CurrentRound;
+                    return round != null && round.StartingPlayerId == m_Player.OpponentPlayer.Id;
+                }
+            }
         }
 
         // A pass that loses the match for sure: the opponent holds a round and

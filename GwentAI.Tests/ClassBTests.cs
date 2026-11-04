@@ -6,8 +6,8 @@ using Xunit;
 
 namespace GwentAI.Tests
 {
-    // ClassB.Is against class-b-states.json, a list of hand-built states that
-    // exercise the class-B rule.
+    // ClassB.Is against class-b-states.json, the list that the classification tests
+    // checks the Python rule (the classification rule) against.
     public class ClassBTests
     {
         private static readonly JObject s_States = JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "class-b-states.json")));

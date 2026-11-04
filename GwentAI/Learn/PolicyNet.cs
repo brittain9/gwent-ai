@@ -121,7 +121,7 @@ namespace GwentAI.Learn
     // option layer costs a few hundred multiplies per step. Weights are
     // float32, sums are double; one instance is not thread-safe (it reuses
     // its buffers: no allocation per call).
-    public sealed class PolicyNet
+    public sealed partial class PolicyNet
     {
         public const int Magic = 0x314E5047; // "GPN1"
         public const int FileVersion = 1;
@@ -151,6 +151,8 @@ namespace GwentAI.Learn
         private int[] m_Options = new int[32 * OptionEncoder.OptionFields];
         private int m_OptionCount;
         private readonly double[] m_Zones, m_DynamicSums, m_X, m_A1, m_A2, m_T, m_V, m_U;
+        // DenseLayer.Forward's scratch for the largest layer input.
+        private readonly int[] m_Blocks;
         private double[] m_Scores = new double[32];
         private double[] m_Probs = new double[32];
 
@@ -198,26 +200,26 @@ namespace GwentAI.Learn
                     m_Index[template] = v;
                 }
             }
-            float[] templateInputs = Read(reader, m_Vocab * m_TemplateInputs);
+            float[] templateInputs = DenseLayer.ReadWeights(reader, m_Vocab * m_TemplateInputs);
             m_TemplateInputsTable = Widen(templateInputs);
-            float[] projections = Read(reader, zones * m_TemplateInputs * m_Hidden);
-            float[] zoneBias = Read(reader, zones * m_Hidden);
-            m_Dynamic = Widen(Read(reader, zones * ValueNet.DynamicCount * m_Hidden));
-            m_GlobalMean = Widen(Read(reader, globals));
-            m_GlobalScale = Widen(Read(reader, globals));
+            float[] projections = DenseLayer.ReadWeights(reader, zones * m_TemplateInputs * m_Hidden);
+            float[] zoneBias = DenseLayer.ReadWeights(reader, zones * m_Hidden);
+            m_Dynamic = Widen(DenseLayer.ReadWeights(reader, zones * ValueNet.DynamicCount * m_Hidden));
+            m_GlobalMean = Widen(DenseLayer.ReadWeights(reader, globals));
+            m_GlobalScale = Widen(DenseLayer.ReadWeights(reader, globals));
             m_Input = zones * m_Hidden + globals + ContextDenseFixed + m_TemplateInputs;
-            m_W1 = Widen(Read(reader, m_H1 * m_Input));
-            m_B1 = Widen(Read(reader, m_H1));
-            m_W2 = Widen(Read(reader, m_H2 * m_H1));
-            m_B2 = Widen(Read(reader, m_H2));
-            m_Wt = Widen(Read(reader, m_Trunk * m_H2));
-            m_Bt = Widen(Read(reader, m_Trunk));
-            m_Kind = Widen(Read(reader, OptionEncoder.KindCount * m_OptionHidden));
-            float[] optionTemplates = Read(reader, m_OptionHidden * m_TemplateInputs);
-            m_OptionDynamic = Widen(Read(reader, m_OptionHidden * OptionDense));
-            m_OptionBias = Widen(Read(reader, m_OptionHidden));
-            m_Out = Widen(Read(reader, m_Trunk * m_OptionHidden));
-            m_OutBias = Widen(Read(reader, m_OptionHidden));
+            m_W1 = Widen(DenseLayer.ReadWeights(reader, m_H1 * m_Input));
+            m_B1 = Widen(DenseLayer.ReadWeights(reader, m_H1));
+            m_W2 = Widen(DenseLayer.ReadWeights(reader, m_H2 * m_H1));
+            m_B2 = Widen(DenseLayer.ReadWeights(reader, m_H2));
+            m_Wt = Widen(DenseLayer.ReadWeights(reader, m_Trunk * m_H2));
+            m_Bt = Widen(DenseLayer.ReadWeights(reader, m_Trunk));
+            m_Kind = Widen(DenseLayer.ReadWeights(reader, OptionEncoder.KindCount * m_OptionHidden));
+            float[] optionTemplates = DenseLayer.ReadWeights(reader, m_OptionHidden * m_TemplateInputs);
+            m_OptionDynamic = Widen(DenseLayer.ReadWeights(reader, m_OptionHidden * OptionDense));
+            m_OptionBias = Widen(DenseLayer.ReadWeights(reader, m_OptionHidden));
+            m_Out = Widen(DenseLayer.ReadWeights(reader, m_Trunk * m_OptionHidden));
+            m_OutBias = Widen(DenseLayer.ReadWeights(reader, m_OptionHidden));
             if (reader.BaseStream.Position != reader.BaseStream.Length)
             {
                 throw new InvalidDataException("Policy net file has trailing data");
@@ -258,6 +260,7 @@ namespace GwentAI.Learn
             m_X = new double[m_Input];
             m_A1 = new double[m_H1];
             m_A2 = new double[m_H2];
+            m_Blocks = new int[DenseLayer.BlocksFor(Math.Max(m_Input, Math.Max(m_H1, m_H2)))];
             m_T = new double[m_Trunk];
             m_V = new double[m_OptionHidden];
             m_U = new double[m_OptionHidden];
@@ -298,6 +301,7 @@ namespace GwentAI.Learn
             m_X = new double[m_Input];
             m_A1 = new double[m_H1];
             m_A2 = new double[m_H2];
+            m_Blocks = new int[DenseLayer.BlocksFor(Math.Max(m_Input, Math.Max(m_H1, m_H2)))];
             m_T = new double[m_Trunk];
             m_V = new double[m_OptionHidden];
             m_U = new double[m_OptionHidden];
@@ -311,16 +315,6 @@ namespace GwentAI.Learn
         public PolicyNet Fresh(string name)
         {
             return new PolicyNet(this) { Name = name };
-        }
-
-        private static float[] Read(BinaryReader reader, int count)
-        {
-            float[] values = new float[count];
-            for (int i = 0; i < count; i++)
-            {
-                values[i] = reader.ReadSingle();
-            }
-            return values;
         }
 
         private static double[] Widen(float[] values)
@@ -393,6 +387,11 @@ namespace GwentAI.Learn
         public double[] Evaluate(GameController game, EPlayerId mover, IDictionary<ushort, int> remembered, ARequestAction request, int taken,
                                  bool folded = false)
         {
+            if (SearchContextDiagnostic.Enabled) SearchContextDiagnostic.Publish("prior-input", new Dictionary<string, object>
+            {
+                ["net"] = this, ["game"] = game, ["mover"] = mover, ["remembered"] = remembered,
+                ["request"] = request, ["taken"] = taken, ["folded"] = folded,
+            });
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             StateEncoder.Encode(game, mover, remembered, false, m_State);
             OptionEncoder.Context(request, taken, m_OptionCount, m_Context);
@@ -403,7 +402,7 @@ namespace GwentAI.Learn
             PhaseClock.Stop(Phase.PolicyScore, scoring);
             Ticks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
             Calls++;
-            QueryObserver?.Invoke(this, scores, remembered != null);
+            SearchContextDiagnostic.QueryCompleted(this, scores, remembered != null, QueryObserver);
             return scores;
         }
 
@@ -505,9 +504,9 @@ namespace GwentAI.Learn
             x += m_TemplateInputs;
             m_X[x] = context[2];
             m_X[x + 1] = context[3] / 10.0;
-            ValueNet.Dense(m_W1, m_B1, m_X, m_A1, true);
-            ValueNet.Dense(m_W2, m_B2, m_A1, m_A2, true);
-            ValueNet.Dense(m_Wt, m_Bt, m_A2, m_T, false);
+            DenseLayer.Forward(m_W1, m_B1, m_X, m_A1, true, m_Blocks);
+            DenseLayer.Forward(m_W2, m_B2, m_A1, m_A2, true, m_Blocks);
+            DenseLayer.Forward(m_Wt, m_Bt, m_A2, m_T, false, m_Blocks);
             // v = Wout^T t + wb: the state's weighting of the option layer.
             int ho = m_OptionHidden;
             for (int h = 0; h < ho; h++)
@@ -669,8 +668,8 @@ namespace GwentAI.Learn
                     a[j] = 0;
                 }
             }
-            ValueNet.Dense(m_W2, m_B2, m_A1, m_A2, true);
-            ValueNet.Dense(m_FoldOut, m_FoldOutBias, m_A2, m_V, false);
+            DenseLayer.Forward(m_W2, m_B2, m_A1, m_A2, true, m_Blocks);
+            DenseLayer.Forward(m_FoldOut, m_FoldOutBias, m_A2, m_V, false, m_Blocks);
             return OptionScores(options, count);
         }
 

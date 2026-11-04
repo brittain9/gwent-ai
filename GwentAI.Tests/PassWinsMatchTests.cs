@@ -48,5 +48,28 @@ namespace GwentAI.Tests
         {
             Assert.False(MatchPoint.PassWins(lead: 10, ownCrowns: 1, roundIndex: 2, opponentPassed: false));
         }
+
+        [Fact]
+        public void WithArmedFaceDownCardsTheRuleWaitsWhileTheOpponentHasOne()
+        {
+            // Review 2026-11-01, finding 1: the opponent passed and Toruviel lies face down; our pass would flip
+            // her. With the opponent's face-down card the rule does not take the pass, so the search decides.
+            Assert.False(MatchPoint.PassWins(lead: 5, ownCrowns: 1, roundIndex: 1, opponentPassed: true, opponentFaceDown: true));
+            Assert.False(MatchPoint.PassWins(lead: 14, ownCrowns: 0, roundIndex: 2, opponentPassed: true, opponentFaceDown: true));
+            // Without one, the rule is the old rule, case for case.
+            foreach (int lead in new[] { -2, 0, 1, 5 })
+            {
+                foreach (int crowns in new[] { 0, 1 })
+                {
+                    foreach (int round in new[] { 0, 1, 2 })
+                    {
+                        foreach (bool passed in new[] { false, true })
+                        {
+                            Assert.Equal(MatchPoint.PassWins(lead, crowns, round, passed), MatchPoint.PassWins(lead, crowns, round, passed, opponentFaceDown: false));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

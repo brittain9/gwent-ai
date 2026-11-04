@@ -42,7 +42,8 @@ namespace GwentAI.Practice
     // carry the hidden state as text (Fingerprint.Hidden), and a worker
     // whose replay holds other hidden cards does not count. Without oracle
     // neither message carries it. A hand-oracle search (HandOracle) needs only
-    // the hands on the wire for the same check (Fingerprint.Hidden).
+    // the hands on the wire for the same check (Fingerprint.Hidden); a
+    // list-oracle search (ListOracle) the hands and both deck lists.
     public class WorkerMessage
     {
         public const string Setup = "setup", Search = "search", Stop = "stop", Resume = "resume";
@@ -91,8 +92,12 @@ namespace GwentAI.Practice
         // The coordinator's fingerprint of the live position, for the
         // worker's log.
         public string Fingerprint;
-        // Oracle and hand-oracle searches only (search and ready): the hidden
-        // state (Fingerprint.Hidden); null otherwise.
+        // The live game's count of random draws at that position (the engine's own count, as
+        // Fingerprint.Hidden reads it): a native worker (GWENT_NATIVE_WORKER) compares it with its
+        // replay's; a managed worker ignores it.
+        public long? Draws;
+        // Oracle, hand-oracle and list-oracle searches only (search and
+        // ready): the hidden state (Fingerprint.Hidden); null otherwise.
         public string Hidden;
 
         // ready, progress, checkpoint, done, error
@@ -107,7 +112,13 @@ namespace GwentAI.Practice
         public long Updates;
         public string Stall;
         public int ShownMismatches;
+        // done: SearchResult's counts of the same names.
+        public int DeckStatesLost;
+        public long PriorCalls, HiddenFallbacks;
         public List<RootReport> Roots;
+        // done: whether the engine searched it (GWENT_NATIVE_WORKER); null on a worker without
+        // the flag, so its messages are the managed worker's.
+        public bool? Native;
 
         private static readonly JsonSerializerSettings s_Json = new JsonSerializerSettings
         {
@@ -123,6 +134,42 @@ namespace GwentAI.Practice
         public static WorkerMessage Parse(string line)
         {
             return JsonConvert.DeserializeObject<WorkerMessage>(line, s_Json);
+        }
+
+        // A finished search's done message: its counts and times, its roots
+        // with their children and its work.
+        public static WorkerMessage DoneOf(int id, SearchResult result)
+        {
+            return new WorkerMessage
+            {
+                Type = Done, Id = id, Iterations = result.Iterations, Unfinished = result.Unfinished, Evaluated = result.Evaluated,
+                CloneMs = result.CloneMs, DeterminizeMs = result.DeterminizeMs, RunMs = result.RunMs, DecideMs = result.DecideMs, Updates = result.Updates,
+                Stall = result.Stall, ShownMismatches = result.ShownMismatches, DeckStatesLost = result.DeckStatesLost, PriorCalls = result.PriorCalls,
+                HiddenFallbacks = result.HiddenFallbacks, Roots = RootReport.Of(result.Root, true), Work = result.Work,
+            };
+        }
+
+        // The workers' counts, times and work summed in report order, and
+        // the first stall: a search result without roots or a step.
+        public static SearchResult Counts(List<WorkerMessage> reports)
+        {
+            return new SearchResult
+            {
+                Iterations = reports.Sum(report => report.Iterations),
+                Unfinished = reports.Sum(report => report.Unfinished),
+                Evaluated = reports.Sum(report => report.Evaluated),
+                CloneMs = reports.Sum(report => report.CloneMs),
+                DeterminizeMs = reports.Sum(report => report.DeterminizeMs),
+                RunMs = reports.Sum(report => report.RunMs),
+                DecideMs = reports.Sum(report => report.DecideMs),
+                Updates = reports.Sum(report => report.Updates),
+                Work = WorkTally.Sum(reports.Select(report => report.Work)),
+                ShownMismatches = reports.Sum(report => report.ShownMismatches),
+                DeckStatesLost = reports.Sum(report => report.DeckStatesLost),
+                PriorCalls = reports.Sum(report => report.PriorCalls),
+                HiddenFallbacks = reports.Sum(report => report.HiddenFallbacks),
+                Stall = reports.Select(report => report.Stall).FirstOrDefault(stall => stall != null),
+            };
         }
 
         public static List<int[]> RememberedList(IDictionary<ushort, int> remembered)
@@ -326,6 +373,8 @@ namespace GwentAI.Practice
         public double Margin;
         public double MarginSquares;
         public int MarginCount;
+        public double PriorSum;
+        public int PriorCount;
         public List<RootReport> Children;
 
         public static RootReport Of(RootStat stat, bool withChildren)
@@ -334,6 +383,7 @@ namespace GwentAI.Practice
             {
                 Key = stat.Key, Visits = stat.Visits, Reward = stat.Reward, Squares = stat.RewardSquares,
                 Margin = stat.Margin, MarginSquares = stat.MarginSquares, MarginCount = stat.MarginCount,
+                PriorSum = stat.PriorSum, PriorCount = stat.PriorCount,
                 Children = withChildren && stat.Children != null ? stat.Children.Select(child => Of(child, false)).ToList() : null,
             };
         }
@@ -348,6 +398,7 @@ namespace GwentAI.Practice
             return new RootStat
             {
                 Key = Key, Visits = Visits, Reward = Reward, RewardSquares = Squares, Margin = Margin, MarginSquares = MarginSquares, MarginCount = MarginCount,
+                PriorSum = PriorSum, PriorCount = PriorCount,
             };
         }
 
@@ -366,23 +417,38 @@ namespace GwentAI.Practice
     // Replay.Settled, so a mismatch here is a real divergence).
     public static class Fingerprint
     {
-        public static string Of(GameController game, EPlayerId observer, ARequestAction request, ICollection<string> prefix, bool groupPlays)
+        public static string Of(GameController game, EPlayerId observer, ARequestAction request, ICollection<string> prefix, bool groupPlays,
+                                bool neighbourSlots = false)
         {
             Player me = game.PlayerManager.GetPlayer(observer);
             Player them = me.OpponentPlayer;
-            IEnumerable<string> legal = Actions.Legal(request, me, prefix, groupPlays).Select(action => action.Key).OrderBy(key => key, StringComparer.Ordinal);
-            return $"r{game.RoundManager.CurrentRoundIndex + 1} {request.GetRequestType()} pending {game.ActionManager.HasActions} " +
-                   $"score {me.CurrentScore}-{them.CurrentScore} " +
-                   $"hand {me.GetCardsInLocation(ELocation.Hand).Count}-{them.GetCardsInLocation(ELocation.Hand).Count} " +
-                   $"deck {me.GetCardsInLocation(ELocation.Deck).Count}-{them.GetCardsInLocation(ELocation.Deck).Count} " +
-                   $"crowns {me.Crowns}-{them.Crowns} passed {me.HasPassed}/{them.HasPassed} legal {string.Join("|", legal.ToArray())}";
+            IEnumerable<string> legal = Actions.Legal(request, me, prefix, groupPlays, neighbourSlots: neighbourSlots).Select(action => action.Key).OrderBy(key => key, StringComparer.Ordinal);
+            return FingerprintText.Compose(game.RoundManager.CurrentRoundIndex + 1, request.GetRequestType().ToString(), game.ActionManager.HasActions,
+                                           me.CurrentScore, them.CurrentScore,
+                                           me.GetCardsInLocation(ELocation.Hand).Count, them.GetCardsInLocation(ELocation.Hand).Count,
+                                           me.GetCardsInLocation(ELocation.Deck).Count, them.GetCardsInLocation(ELocation.Deck).Count,
+                                           me.Crowns, them.Crowns, me.HasPassed, them.HasPassed, legal);
         }
 
         // The text a search's worker must reproduce before it counts: the hidden
-        // state of an oracle, the hands of a hand oracle, null otherwise.
+        // state of an oracle, the hands and deck lists of a list oracle, the
+        // hands of a hand oracle, null otherwise.
         public static string Hidden(GameController game, SearchSettings settings)
         {
-            return settings.Oracle ? Hidden(game) : settings.HandOracle ? Hands(game) : null;
+            return settings.Oracle ? Hidden(game) : settings.ListOracle ? HandsAndLists(game) : settings.HandOracle ? Hands(game) : null;
+        }
+
+        // What a list-oracle search sees beyond the seat's view, as text:
+        // both hands (template ids) and both decks' contents (template ids,
+        // sorted: the list, not the order).
+        private static string HandsAndLists(GameController game)
+        {
+            IEnumerable<string> seats = new[] { EPlayerId.P1, EPlayerId.P2 }.Select(id =>
+            {
+                Player player = game.PlayerManager.GetPlayer(id);
+                return $"{id} hand {Templates(player.GetCardsInLocation(ELocation.Hand))} list {Templates(player.GetCardsInLocation(ELocation.Deck).OrderBy(card => card.Definition.TemplateId))}";
+            });
+            return string.Join(" | ", seats.ToArray());
         }
 
         // What a hand-oracle search sees beyond the seat's view, as text: both
