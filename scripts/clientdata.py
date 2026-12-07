@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,10 +13,7 @@ HOST_CORE = Path(os.environ.get('GWENT_HOST_CORE', ROOT / 'dist' / 'host-core' /
 
 # From Templates.xml: collectible cards and leaders in the base set.
 BASE_SET = 1
-BRONZE = 1
-TEMPLATE = re.compile(
-    r'<Template\s+Id="(\d+)"[^>]*?DebugName="([^"]*)"[^>]*?Availability="(\d+)"[^>]*?FactionId="(\d+)"[^>]*?Tier="(\d+)"'
-)
+BRONZE = 2
 FACTIONS = {
     1: 'Neutral',
     2: 'Monsters',
@@ -38,13 +36,17 @@ def card_pool():
     named as players see them (the English localization; the template's
     debug name when it has none)."""
     with zipfile.ZipFile(DEFINITIONS) as archive:
-        text = archive.read("Templates.xml").decode("utf-8-sig")
+        templates = ET.fromstring(archive.read("Templates.xml"))
         names = dict(re.findall(r'^"cards";"(\d+)_name";"(.*)"\r?$',
                                 archive.read("Localization/en_us.csv").decode("utf-8-sig"), re.M))
     return {
-        int(m[1]): (names.get(m[1], m[2]), int(m[4]), int(m[5]))
-        for m in TEMPLATE.finditer(text)
-        if int(m[3]) == BASE_SET
+        int(template.attrib['Id']): (
+            names.get(template.attrib['Id'], template.attrib['DebugName']),
+            int(template.findtext('FactionId')),
+            int(template.findtext('Tier')),
+        )
+        for template in templates.findall('Template')
+        if int(template.attrib['Availability']) == BASE_SET
     }
 
 

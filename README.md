@@ -37,8 +37,8 @@ A `.NET 10` search worker samples hidden hands consistent with public
 information and explores lines through the game's own rules engine. Card
 metadata is derived locally from your copy of the client at setup and startup.
 
-- **Play right away:** Practice and Arena work out of the box. Local Casual,
-  Ranked progression, generated opponent profiles, personalities, emotes,
+- **Play right away:** Practice, local Casual, Ranked progression, and Arena
+  work out of the box. Generated opponent profiles, personalities, emotes,
   good-game exchanges, and a fair-view Coach (`H` for hints) are built in.
 - **Tune between games:** Open **Settings → Mod** (or press **F9** between
   games) to choose a search budget from **Fast (512 sims)** to **Max (6,144
@@ -59,7 +59,7 @@ metadata is derived locally from your copy of the client at setup and startup.
 ## Quick start
 
 [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-(`gwent-ai-v1.0.0.zip`). It includes the mod, the `.NET 10` neural search
+(`gwent-ai-v1.0.1.zip`). It includes the mod, the `.NET 10` neural search
 host, the ONNX models, the 2018 deck roster, and the local server. See
 [CHANGELOG.md](CHANGELOG.md) for release history.
 
@@ -67,8 +67,9 @@ host, the ONNX models, the 2018 deck roster, and the local server. See
    so the two folders sit next to each other as `gwent-ai/` and `client/`.
 2. Install the **.NET 10 runtime** (all platforms) and follow your platform guide:
    [Windows](docs/install/windows.md) · [macOS](docs/install/macos.md) · [Linux](docs/install/linux.md).
-3. Launch and choose **Single-player → Practice** (or **Arena**). On macOS,
-   turn premium cards off in the game's settings so card art renders properly.
+3. Launch and choose **Single-player → Practice**, **Multiplayer → Casual**, or
+   **Arena**. On macOS, turn premium cards off in the game's settings so card
+   art renders properly.
 
 **Windows** (64-bit Python 3.10–3.14 and .NET 10 runtime):
 
@@ -91,8 +92,9 @@ and `client/`. Prefer building from source? See the
 [Linux](docs/install/linux.md#build-from-source) or
 [macOS](docs/install/macos.md#build-from-source) build sections.
 
-> **Platform status:** `1.0.0` has been exercised on Linux (x86-64). Native
-> Windows and macOS play with `1.0.0` await end-to-end verification.
+> **Platform status:** `1.0.0` has been exercised on Linux (x86-64), and
+> `1.0.1` on macOS (Apple silicon). Native Windows play awaits end-to-end
+> verification.
 
 ## Guides
 

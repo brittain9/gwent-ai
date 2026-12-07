@@ -3,7 +3,7 @@ using GwentAI.Practice;
 using GwentGameplay;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(GwentAI.GwentAIMod), "GwentAI", "1.0.0", "gwent-ai", null)]
+[assembly: MelonInfo(typeof(GwentAI.GwentAIMod), "GwentAI", "1.0.1", "gwent-ai", null)]
 [assembly: MelonGame("CDProjektRED", "Gwent")]
 
 namespace GwentAI

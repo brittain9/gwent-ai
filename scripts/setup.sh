@@ -50,14 +50,14 @@ DXVK_SHA256=d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87
 # macOS: Gcenx's Wine build (x86_64, under Rosetta 2) and his DXVK port to
 # MoltenVK, which that Wine bundles. GitHub publishes no digest for the DXVK
 # asset; its hash is the one first downloaded.
-WINE_MACOS_URL=https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-osx64.tar.xz
+WINE_MACOS_URL=https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz
 WINE_MACOS_SHA256=b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388
 DXVK_MACOS_NAME=dxvk-macOS-async-v1.10.3-20230507-repack
 DXVK_MACOS_URL=https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-20230507-repack/$DXVK_MACOS_NAME.tar.gz
 DXVK_MACOS_SHA256=acd1520ad105d8ef124a09c8e11a259a5dc8bdc565ad18e0e52693f9807b2477
 # macOS: nginx is prebuilt by platform/macos/build-nginx.sh and attached to
 # this release. uv is astral's release asset, with the digest GitHub publishes.
-RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v1.0.0
+RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v1.0.1
 NGINX_MACOS_URL=$RUNTIME_MACOS/nginx-1.30.5-arm64-macos.tar.xz
 NGINX_MACOS_SHA256=363178b062a74d9125b0206abec44e47bc2ba9ebdf1a6ec709c6b13360bcc2ac
 UV_MACOS_URL=https://github.com/astral-sh/uv/releases/download/0.10.9/uv-aarch64-apple-darwin.tar.gz
@@ -255,10 +255,11 @@ fi
 if ((PLAY && MACOS)); then
   extract "$NGINX_MACOS_URL" "$NGINX_MACOS_SHA256" nginx
   if [[ ! -x "$LOCAL/wine-macos/bin/wine" ]]; then
-    fetch "$WINE_MACOS_URL" "$LOCAL/downloads/wine-stable-11.0_1-osx64.tar.xz" "$WINE_MACOS_SHA256"
+    wine_archive="$LOCAL/downloads/${WINE_MACOS_URL##*/}"
+    fetch "$WINE_MACOS_URL" "$wine_archive" "$WINE_MACOS_SHA256"
     rm -rf "$LOCAL/wine-macos.part"
     mkdir -p "$LOCAL/wine-macos.part"
-    tar -xJf "$LOCAL/downloads/wine-stable-11.0_1-osx64.tar.xz" -C "$LOCAL/wine-macos.part" \
+    tar -xJf "$wine_archive" -C "$LOCAL/wine-macos.part" \
       --strip-components=4 'Wine Stable.app/Contents/Resources/wine'
     mv "$LOCAL/wine-macos.part" "$LOCAL/wine-macos"
     say "  extracted Wine to .local/wine-macos"

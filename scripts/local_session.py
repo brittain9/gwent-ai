@@ -178,6 +178,8 @@ class SearchWorker:
     def __init__(self, env, log_dir):
         self.port = free_port()
         self.env = dict(env)
+        if MACOS:
+            self.env.setdefault('GWENT_V2_COREML_CACHE_DIR', str(RUNTIME / 'coreml-cache'))
         self.command = onnx_worker_command(env, self.port)
         self.restarts = 0
         self.log = (log_dir / 'search-worker.log').open('a')

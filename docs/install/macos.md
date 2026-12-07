@@ -1,10 +1,9 @@
 # macOS
 
-Earlier releases were tested on Apple silicon (macOS 26); the complete `1.0.0`
-release has not yet been verified end-to-end on macOS. Intel Macs are untested.
+Tested on Apple silicon (macOS 26). Intel Macs are untested.
 
 [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-(`gwent-ai-v1.0.0.zip`) and extract it beside your [client](client.md) as
+(`gwent-ai-v1.0.1.zip`) and extract it beside your [client](client.md) as
 `gwent-ai/` and `client/`.
 
 ## Prerequisites
@@ -43,8 +42,8 @@ scripts/run-local.sh
 
 Setup derives card data from your client and installs the mod, roster and card
 data into it, printing `card table: sha256 db0dbb0424c3e29b`. Choose
-**Single-player → Practice** (or **Arena**), and close the game to stop the
-session.
+**Single-player → Practice**, **Multiplayer → Casual**, or **Arena**, and close
+the game to stop the session.
 
 ### Turn premium cards off
 
@@ -59,6 +58,9 @@ card shows its standard art cleanly.
   10 unfocused) and turn MSAA off on Retina. Pass `--eco` for quieter fans and
   longer battery life (40 FPS, 2:1 non-Retina scaling, low-power DXVK/Unity),
   or tune with `--fps N` and `--no-retina` / `--retina`.
+- On Apple silicon, the neural search worker compiles static-shape CoreML models
+  in the background on startup and caches them under `.runtime/coreml-cache/`
+  for reuse across sessions.
 - The download starts on the **Fast (512 simulations)** search budget. Press
   **F9 between games** (or open **Settings → Mod**) to adjust the search
   budget, opponent deck filters, emotes, opponent profiles, Coach, or Arena

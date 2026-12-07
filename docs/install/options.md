@@ -31,7 +31,7 @@ saved through **Settings → Mod** (**F9 between games**) are stored in
 | `GWENT_AI_PERSONALITY` | *(tier default)* | `polite`, `quiet`, `cocky`, `friendly`, or `mixed` |
 | `GWENT_AI_ARENA` | `1` | `1` enables local Arena against the AI; `0` disables it (requires restart) |
 | `GWENT_AI_ARENA_DRAFT` | `random` | AI Arena drafter: `random`, `scored`, or `learned` (applies next draft) |
-| `GWENT_AI_CASUAL` | `0` | `1` routes Casual/Ranked buttons to local AI matches (requires restart) |
+| `GWENT_AI_CASUAL` | `1` | `1` routes Casual/Ranked buttons to local AI matches; `0` disables local Casual (requires restart) |
 | `GWENT_AI_GG` | `0` | `1` enables local end-screen good-game exchange (requires restart) |
 | `GWENT_AI_COACH` | `0` | `1` enables fair-view Coach hints and post-game review (requires restart) |
 | `GWENT_AI_COACH_HINT_S` | `25` | Seconds before an automatic Coach hint (`0` = hint key only) |

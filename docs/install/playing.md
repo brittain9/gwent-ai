@@ -77,9 +77,9 @@ best play, and coached games are tagged in game records.
 
 ## Local Casual and Ranked
 
-Enable `GWENT_AI_CASUAL=1` to start local AI matches from the game's
-multiplayer Casual/Ranked menus. Matchmaking and rank progression are stored
-only in your local server database.
+Local AI matches from the game's multiplayer Casual and Ranked menus are on by
+default (`GWENT_AI_CASUAL=1`; set `GWENT_AI_CASUAL=0` to disable local Casual).
+Matchmaking and rank progression are stored only in your local server database.
 
 ## Arena
 
@@ -111,7 +111,7 @@ Linux and macOS:
 ```sh
 GWENT_V2_BUDGET=2048 scripts/run-local.sh
 GWENT_AI_PROFILES=1 GWENT_AI_PERSONALITY=mixed GWENT_AI_GG=1 scripts/run-local.sh
-GWENT_AI_CASUAL=1 scripts/run-local.sh
+GWENT_AI_COACH=1 scripts/run-local.sh
 ```
 
 Windows PowerShell:

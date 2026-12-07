@@ -4,9 +4,10 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [[ -x "$ROOT/.venv/bin/python" ]] || { echo 'run-local: no .venv; run scripts/setup.sh --play' >&2; exit 1; }
 source "$ROOT/scripts/lib/playtest-env.sh"
 playtest_env "$ROOT"
-# Emotes and Arena are on unless the saved settings turn them off.
+# Emotes, Arena and local Casual are on unless the saved settings turn them off.
 export GWENT_AI_EMOTES="${GWENT_AI_EMOTES:-1}"
 export GWENT_AI_ARENA="${GWENT_AI_ARENA:-1}"
+export GWENT_AI_CASUAL="${GWENT_AI_CASUAL:-1}"
 # The opponent's human look (name, avatar, border, title) is off unless set to 1.
 export GWENT_AI_PROFILES="${GWENT_AI_PROFILES:-0}"
 

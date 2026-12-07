@@ -253,9 +253,10 @@ def run(args, job=None, worker_job=None):
     ls.configure_local_progression(env, not args.smoke and not args.stock_ai)
     for name, value in playtest.items():
         print(f"Saved setting: {name}={value}", flush=True)
-    # Emotes and Arena are on unless the saved settings turn them off.
+    # Emotes, Arena and local Casual are on unless the saved settings turn them off.
     env.setdefault("GWENT_AI_EMOTES", "1")
     env.setdefault("GWENT_AI_ARENA", "1")
+    env.setdefault("GWENT_AI_CASUAL", "1")
     # The opponent's human look: off until the saved settings turn it on.
     env.setdefault("GWENT_AI_PROFILES", "0")
     test_data = None

@@ -4,6 +4,23 @@ Notable changes to the project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-07
+
+### Changed
+
+- Local Casual AI matchmaking (`GWENT_AI_CASUAL=1`) is now enabled by default
+  across macOS, Linux, and Windows launchers (set `GWENT_AI_CASUAL=0` to disable).
+
+### Fixed
+
+- macOS neural search worker now runs CoreML `MLProgram` static-shape buckets
+  with persistent on-disk caching (offloading ~99% of transformer nodes to the
+  Apple Neural Engine / GPU instead of falling back to CPU) and sizes CPU
+  fallback threads to Apple Silicon performance cores.
+- macOS setup downloads the pinned Wine build from its current asset URL.
+- Setup reads the card tiers and factions from the supported client's XML and
+  preserves legal bronze copies when importing decks.
+
 ## [1.0.0] - 2026-12-06
 
 Complete replacement of the previous AI with a neural opponent running on a
