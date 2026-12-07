@@ -89,10 +89,9 @@ def drop_invalid(paths):
     rejected = []
     if not paths:
         return rejected
-    # Windows has no Mono: the engine runs on .NET there (GwentHost.Core).
-    host = host_command(HOST_CORE, "coreclr") if sys.platform == "win32" else host_command()
-    if sys.platform == "win32" and not shutil.which("dotnet"):
-        raise SystemExit("The deck check runs on the .NET 10 runtime: winget install Microsoft.DotNet.Runtime.10")
+    if not shutil.which("dotnet"):
+        raise SystemExit("The deck check runs on the .NET 10 runtime; install .NET 10 and run setup again.")
+    host = host_command(HOST_CORE)
     result = subprocess.run([*host, "--validate-decks", *map(str, paths)], capture_output=True, text=True)
     for line in result.stdout.splitlines():
         if line.startswith("INVALID"):

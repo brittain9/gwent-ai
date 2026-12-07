@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -68,7 +69,7 @@ def _get_user_lock(user_id):
     if uid not in _user_data_locks:
         with _locks_lock:
             if uid not in _user_data_locks:
-                _user_data_locks[uid] = __import__("threading").Lock()
+                _user_data_locks[uid] = __import__("threading").RLock()
     return _user_data_locks[uid]
 
 def _load_users_json():
@@ -163,6 +164,136 @@ XP_BASE_LOSS      = 25    # awarded when the player loses the match
 XP_PER_ROUND_WON  = 25    # performance bonus per round won (0..2)
 
 CROWN_TIERS = [6, 18, 42, 66]
+
+LOCAL_SEASON_ID = 1
+LOCAL_RANK_MIN_LEVEL = 10
+LOCAL_RANK_COUNT = 21
+LOCAL_RANK_WIDTH = 100
+LOCAL_RANK_DELTAS = {"win": 35, "loss": -25, "draw": 0, "forfeit": -25}
+
+
+class RankedLevelRequired(Exception):
+    pass
+
+
+def local_rank(score):
+    return score // LOCAL_RANK_WIDTH + 1
+
+
+def apply_local_rank(data, outcome):
+    ranked = data.get("local_ranked", {})
+    before = ranked.get("score", 0)
+    rank_before = local_rank(before)
+    # The beta client keeps attained ranks when season progress arrives.
+    floor = (rank_before - 1) * LOCAL_RANK_WIDTH
+    cap = LOCAL_RANK_COUNT * LOCAL_RANK_WIDTH - 1
+    after = min(cap, max(floor, before + LOCAL_RANK_DELTAS[outcome]))
+    data["local_ranked"] = {
+        "score": after,
+        "wins_count": ranked.get("wins_count", 0) + int(outcome == "win"),
+        "losses_count": ranked.get("losses_count", 0) + int(outcome in ("loss", "forfeit")),
+        "draws_count": ranked.get("draws_count", 0) + int(outcome == "draw"),
+        "forfeits_count": ranked.get("forfeits_count", 0) + int(outcome == "forfeit"),
+    }
+    return {
+        "season_id": LOCAL_SEASON_ID,
+        "is_returning_user": False,
+        "score_change": {"from": before, "to": after},
+        "rank_change": {"from": rank_before, "to": local_rank(after)},
+    }
+
+
+def local_season():
+    # The client derives the displayed rank from the order of these score bands.
+    return {
+        "id": LOCAL_SEASON_ID,
+        "name": "Local Ranked",
+        "ranking_type": "standard",
+        "date_starts": "2017-01-01T00:00:00Z",
+        "date_ends": "9999-01-01T00:00:00Z",
+        "ranks": [
+            {"id": rank, "name": f"Rank {rank}",
+             "score_from": (rank - 1) * LOCAL_RANK_WIDTH, "score_to": rank * LOCAL_RANK_WIDTH - 1}
+            for rank in range(1, LOCAL_RANK_COUNT + 1)
+        ],
+    }
+
+
+def local_ranked_record(user, data, position="-"):
+    ranked = data.get("local_ranked", {})
+    score = ranked.get("score", 0)
+    return {
+        "username": user["username"],
+        "score": score,
+        "position": position,
+        "level": data.get("level", 1),
+        "rank_id": local_rank(score),
+        "wins_count": ranked.get("wins_count", 0),
+        "losses_count": ranked.get("losses_count", 0),
+        "draws_count": ranked.get("draws_count", 0),
+        "forfeits_count": ranked.get("forfeits_count", 0),
+        "leaderboard": "all_platforms",
+        "platform": "GOG",
+        "continent": "GLOBAL",
+        "continental_position": position,
+    }
+
+
+def local_leaderboard():
+    entries = []
+    for user in _load_users_json():
+        data = load_data(user["id"])
+        if "local_ranked" in data:
+            entries.append((user["id"], local_ranked_record(user, data)))
+    entries.sort(key=lambda entry: (-entry[1]["score"], entry[0]))
+    return {
+        uid: dict(record, position=str(position), continental_position=str(position))
+        for position, (uid, record) in enumerate(entries, start=1)
+    }
+
+
+def apply_local_match(data, game_id, rounds_won, won, user_id, ranked_outcome=None):
+    """Credit one completed local match and build its native broker trigger."""
+    results = data.setdefault("local_game_results", [])
+    if game_id in results:
+        return None
+    if ranked_outcome is not None and data.get("level", 1) < LOCAL_RANK_MIN_LEVEL:
+        raise RankedLevelRequired
+    results.append(game_id)
+    maybe_reset_daily(data)
+    xp_before = data.get("experience", 0)
+    forfeited = ranked_outcome == "forfeit"
+    xp_after = xp_before + (0 if forfeited else compute_match_xp(won, rounds_won))
+    level_before, cells_before = compute_level_and_cells(xp_before)
+    level_after, cells_after = compute_level_and_cells(xp_after)
+    data.update(experience=xp_after, level=level_after, filled_cells=cells_after)
+
+    crowns_before = data.get("crown_pieces_today", 0)
+    # Complete the current daily tier before moving to the next in a later match.
+    earned_crowns = 0 if forfeited else rounds_won
+    crowns_after = crowns_before + min(earned_crowns, max(0, get_crown_cap(crowns_before) - crowns_before))
+    data["crown_pieces_today"] = crowns_after
+    data["wins_today"] = data.get("wins_today", 0) + int(won)
+    goods = grant_match_level_rewards(data, level_before, level_after)
+    trigger = {
+        "game_id": game_id,
+        "target_user_id": str(user_id),
+        **goods,
+        "currency_totals": {str(c["currency"]["id"]): c["amount"]
+                            for c in data.get("currencies", [])},
+        "xp_before": xp_within_level(xp_before),
+        "xp_after": xp_within_level(xp_after),
+        "level_before": level_before,
+        "level_after": level_after,
+        "cells_before": cells_before,
+        "cells_after": cells_after,
+        "crowns_before": crowns_before,
+        "crowns_after": crowns_after,
+        "wins_today": data["wins_today"],
+    }
+    if ranked_outcome is not None:
+        trigger["season_progress"] = apply_local_rank(data, ranked_outcome)
+    return trigger
 
 def xp_band_width(level):
     """XP required to COMPLETE `level` (the width of that level's bar).
@@ -857,7 +988,7 @@ def load_data(user_id=None):
             json.dump(default, f, indent=2)
     return default
 
-def save_data(data, user_id=None):
+def save_data(data, user_id=None, *, local_match=False):
     if USE_SQLITE:
         _db.save_data(data, user_id)
         return
@@ -867,8 +998,24 @@ def save_data(data, user_id=None):
         filepath = DATA_FILE
     lock = _get_user_lock(user_id or "default")
     with lock:
-        with open(filepath, "w") as f:
-            json.dump(data, f, indent=2)
+        if not local_match and user_id and os.path.exists(filepath):
+            with open(filepath) as f:
+                current = json.load(f)
+            for key in ("local_game_results", "local_ranked"):
+                if key in current:
+                    data = {**data, key: current[key]}
+        if local_match:
+            temporary = filepath + ".local-match.tmp"
+            try:
+                with open(temporary, "w") as f:
+                    json.dump(data, f, indent=2)
+                os.replace(temporary, filepath)
+            finally:
+                if os.path.exists(temporary):
+                    os.remove(temporary)
+        else:
+            with open(filepath, "w") as f:
+                json.dump(data, f, indent=2)
 
 def get_currency(data, currency_id):
     for c in data["currencies"]:
@@ -1035,6 +1182,17 @@ def grant_level_up_reward(data, level):
     }
 
 
+def grant_match_level_rewards(data, level_before, level_after):
+    goods = {"currencies": [], "items": [], "cards": []}
+    for level in range(level_before + 1, level_after + 1):
+        granted = grant_level_up_reward(data, level)
+        for kind in goods:
+            goods[kind].extend(granted[kind])
+    return goods
+
+
+_BATTLE_ACCOMPLISHMENT = re.compile(r"(?:challenge_(?:(?:fundamentals|intermediate)_[1-3]|faction_[1-5]_leader_[12]_match_[1-3])|holiday_0[1-3]_0[1-6])")
+
 def grant_reward(data, acc_type, rounds_won=1):
     """Apply the reward for `acc_type` from rewards.json to `data` (currencies,
     inventory, cards, experience) and return the granted goods so the broker
@@ -1048,6 +1206,9 @@ def grant_reward(data, acc_type, rounds_won=1):
     granted_items      = []
     granted_cards      = []
 
+    if reward is None and isinstance(acc_type, str) and _BATTLE_ACCOMPLISHMENT.fullmatch(acc_type):
+        # Match progress is independent of the optional item reward catalog.
+        reward = {}
     if reward is None:
         currency_totals = {str(c["currency"]["id"]): c["amount"]
                            for c in data.get("currencies", [])}
@@ -1210,6 +1371,66 @@ class GwentHandler(BaseHTTPRequestHandler):
     def collection_response(self, items):
         return {"items": items, "total_count": len(items), "limit": 100, "page_token": "", "next_page_token": ""}
 
+    def local_rankings(self, path):
+        """Serve the beta client's rankings API for local human sessions."""
+        if (not os.environ.get("GWENT_LOCAL_PROGRESSION_KEY")
+                or self.headers.get("Host", "").partition(":")[0] != "seawolf-rankings.gog.com"):
+            return False
+        from urllib.parse import parse_qs, urlparse
+
+        if path in ("/seasons", "/rankings/seasons"):
+            self.send_json(self.collection_response([local_season()]))
+        elif path == "/seasons/current":
+            self.send_json(local_season())
+        elif path == "/seasons/1/leaderboards/all_platforms/users":
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                page = max(1, int(query.get("page", ["1"])[0]))
+                limit = min(100, max(1, int(query.get("limit", ["100"])[0])))
+            except ValueError:
+                self.send_json({"error": "invalid rankings page"}, status=400)
+                return True
+            records = list(local_leaderboard().values()) if query.get("continent", ["GLOBAL"])[0] == "GLOBAL" else []
+            offset = (page - 1) * limit
+            self.send_json({
+                "items": records[offset:offset + limit], "total_count": len(records),
+                "limit": limit, "page_token": str(page),
+                "next_page_token": str(page + 1) if offset + limit < len(records) else "",
+            })
+        elif re.fullmatch(r"(?:/seasons/1/users/\d+|/users/\d+/(?:seasons|public))", path):
+            uid = int(_extract_user_id(path))
+            if not 0 < uid < (1 << 63):
+                self.send_json({"error": "unknown account"}, status=404)
+                return True
+            user = (_db.get_user_by_id(uid) if USE_SQLITE else
+                    next((user for user in _load_users_json() if user["id"] == uid), None))
+            if path.endswith("/seasons"):
+                query = parse_qs(urlparse(self.path).query)
+                season_ids = query.get("season_ids", [""])[0].partition("?")[0].split(",")
+                membership = []
+                if user is not None and str(LOCAL_SEASON_ID) in season_ids:
+                    data = load_data(uid)
+                    membership.append({
+                        "season_id": LOCAL_SEASON_ID,
+                        "rank_id": local_rank(data.get("local_ranked", {}).get("score", 0)),
+                        "leaderboard": "all_platforms",
+                    })
+                self.send_json(self.collection_response(membership))
+            elif user is None:
+                self.send_json({"error": "unknown account"}, status=404)
+            else:
+                data = load_data(uid)
+                if path.endswith("/public"):
+                    rank = {"rank_id": local_rank(data.get("local_ranked", {}).get("score", 0)),
+                            "season_id": LOCAL_SEASON_ID}
+                    self.send_json({"id": str(uid), "current_season": rank, "best_season": rank})
+                else:
+                    record = local_leaderboard().get(uid) if "local_ranked" in data else None
+                    self.send_json(record if record is not None else local_ranked_record(user, data))
+        else:
+            return False
+        return True
+
     def get_user_products(self):
         return json.loads('{"items":[],"total_count":0,"limit":"9223372036854775807","page_token":1,"next_page_token":null}')
 
@@ -1316,7 +1537,7 @@ class GwentHandler(BaseHTTPRequestHandler):
     # --- GET ---
     def do_GET(self):
         path = self.path.split("?")[0]
-        if self.arena_route("GET"):
+        if self.arena_route("GET") or self.local_rankings(path):
             return
         uid = _extract_user_id(path)
         data = load_data(uid)
@@ -2450,6 +2671,9 @@ class GwentHandler(BaseHTTPRequestHandler):
         # Matchmaking — create ticket
         elif re.match(r"^/tickets$", path):
             global _mm_next_id
+            if body.get("type") == "ranked" and os.environ.get("GWENT_LOCAL_PROGRESSION_KEY"):
+                self.send_json({"error": "ranked matchmaking is local"}, status=403)
+                return
             # Extract the caller's user ID from the auth header if present,
             # fallback to a counter-based ID
             auth = self.headers.get("Authorization", "")
@@ -2965,6 +3189,67 @@ class InternalHandler(BaseHTTPRequestHandler):
             _push_quest_notification(self.path.split("/")[3], notification)
         return True
 
+    def _local_game_finish(self):
+        key = os.environ.get("GWENT_LOCAL_PROGRESSION_KEY", "")
+        received = self.headers.get("X-Gwent-Local-Progression", "").encode()
+        if not key or not hmac.compare_digest(key.encode(), received):
+            self._send_json(403, {"error": "local play session required"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length)) if 0 < length <= 1024 else {}
+            uid = body["user_id"]
+            game_id, rounds_won, won = body["game_id"], body["rounds_won"], body["won"]
+            if (type(uid) is not int or not 0 < uid < (1 << 63)
+                    or type(game_id) is not int or not 0 < game_id < (1 << 63)
+                    or type(rounds_won) is not int or not 0 <= rounds_won <= 2
+                    or type(won) is not bool):
+                raise ValueError("invalid local match")
+            ranked_outcome = None
+            if "mode" in body or "outcome" in body:
+                ranked_outcome = body["outcome"]
+                if (body["mode"] != "ranked" or ranked_outcome not in LOCAL_RANK_DELTAS
+                        or won != (ranked_outcome == "win")):
+                    raise ValueError("invalid local ranked match")
+        except (ValueError, KeyError, TypeError):
+            self._send_json(400, {"error": "invalid local match"})
+            return
+
+        def update(data):
+            return apply_local_match(data, game_id, rounds_won, won, uid, ranked_outcome)
+
+        try:
+            if USE_SQLITE:
+                exists, trigger = _db.update_data(uid, update)
+            else:
+                exists = any(user["id"] == uid for user in _load_users_json())
+                trigger = None
+                if exists:
+                    with _get_user_lock(uid):
+                        data = load_data(uid)
+                        trigger = update(data)
+                        if trigger is not None:
+                            save_data(data, uid, local_match=True)
+        except RankedLevelRequired:
+            self._send_json(403, {"error": "ranked play requires level 10"})
+            return
+        if not exists:
+            self._send_json(404, {"error": "unknown account"})
+            return
+        if trigger is not None:
+            try:
+                import socket
+                payload = json.dumps(trigger).encode()
+                header = f"POST / HTTP/1.1\r\nContent-Length: {len(payload)}\r\n\r\n".encode()
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as broker:
+                    broker.settimeout(3)
+                    broker.connect(("127.0.0.1", 8446))
+                    broker.sendall(header + payload)
+                    broker.recv(64)
+            except OSError as exc:
+                print(f"[LOCAL GAME FINISH] Broker trigger failed: {exc}")
+        self._send_json(200, {"status": "recorded" if trigger is not None else "duplicate"})
+
     def do_GET(self):
         if self._arena("GET"):
             return
@@ -3048,6 +3333,9 @@ class InternalHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if self.path == "/internal/local_game_finish":
+            self._local_game_finish()
+            return
         if self._arena("POST"):
             return
         if re.match(r"^/internal/game_invitations/\d+$", self.path):
@@ -3101,19 +3389,9 @@ class InternalHandler(BaseHTTPRequestHandler):
 
             # Award level-up rewards for every level crossed this match.
             # grant_level_up_reward() mutates `data` in place for currencies/items/cards.
-            lu_currencies = []
-            lu_items      = []
-            lu_cards      = []
-            if level_after > level_before:
-                for lvl in range(level_before + 1, level_after + 1):
-                    lu = grant_level_up_reward(data, lvl)
-                    lu_currencies.extend(lu.get("currencies", []))
-                    lu_items.extend(lu.get("items", []))
-                    lu_cards.extend(lu.get("cards", []))
-                if lu_currencies or lu_items or lu_cards:
-                    print(f"[GAME FINISH] level-up rewards levels "
-                          f"{level_before+1}-{level_after}: "
-                          f"currencies={lu_currencies} items={lu_items} cards={lu_cards}")
+            level_rewards = grant_match_level_rewards(data, level_before, level_after)
+            if any(level_rewards.values()):
+                print(f"[GAME FINISH] level-up rewards levels {level_before+1}-{level_after}: {level_rewards}")
 
             save_data(data, uid)
 
@@ -3172,9 +3450,7 @@ class InternalHandler(BaseHTTPRequestHandler):
                 trigger = json.dumps({
                     "game_id":         game_id,
                     "target_user_id":  str(uid) if uid else None,
-                    "currencies":      lu_currencies,
-                    "items":           lu_items,
-                    "cards":           lu_cards,
+                    **level_rewards,
                     "currency_totals": {str(c["currency"]["id"]): c["amount"]
                                         for c in data.get("currencies", [])},
                     "xp_before":       xp_wl_before,

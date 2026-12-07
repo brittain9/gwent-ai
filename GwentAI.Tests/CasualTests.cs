@@ -70,5 +70,24 @@ namespace GwentAI.Tests
             // Never both; if it ever were, the arena's drafted decks decide the game.
             Assert.Equal("arena", Casual.RecordKind(arena: true, casual: true));
         }
+
+        [Theory]
+        [InlineData("ranked", false, true, true)]
+        [InlineData("ranked", true, false, false)]
+        [InlineData("quick", false, true, false)]
+        [InlineData("quick", true, false, true)]
+        [InlineData("arena", true, true, false)]
+        [InlineData("friend", true, true, false)]
+        [InlineData("pro_ladder", true, true, false)]
+        public void EachLocalQueueRequiresItsOwnMode(string gameType, bool casual, bool ranked, bool local)
+        {
+            Assert.Equal(local, Casual.IsLocalQueue(gameType, casual, ranked));
+        }
+
+        [Fact]
+        public void RankedHasItsOwnRecordKind()
+        {
+            Assert.Equal("ranked", Casual.RecordKind(arena: false, casual: true, ranked: true));
+        }
     }
 }

@@ -3,15 +3,15 @@ using System.Linq;
 
 namespace GwentAI.Practice
 {
-    // Difficulty tiers for the Practice opponent (GWENT_AI_TIER=easy, normal,
-    // hard or impossible; the client integration). A tier is a budget on the
+    // Difficulty tiers for the Practice opponent (GWENT_AI_TIER=easy, medium,
+    // or hard). A tier is a budget on the
     // search Practice already plays, never another spec: the prior, the value
     // net and every flag stay those of the loaded agent (the default player's
     // defaults or GWENT_AI_AGENT's challenger). It changes the think clock, the
     // simulations per tree, the extension and, for Easy only, the root sample
     // (SearchSettings.RootSample: the play drawn from the prior among the moves
-    // the small search does not see losing). Hard is today's Practice form
-    // with nothing changed; without the variable Practice plays exactly as
+    // the small search does not see losing). Hard uses the full configured clock and a high simulation cap.
+    // Without the variable Practice plays exactly as
     // before, by construction: Apply returns its input.
     //
     // Each tier also wears a personality (Personality.cs, GWENT_AI_PERSONALITY:
@@ -38,10 +38,7 @@ namespace GwentAI.Practice
         public double RootSample;
         // The personality the tier wears when none is set.
         public string Personality;
-        // The tier asks for native search workers; the launcher
-        // (a settings file --tier) turns them on when the build has a
-        // usable native library, else the managed workers play it.
-        public bool NativeWorkers;
+
     }
 
     // The budget of one search, as Practice sets it (PracticeAI.Install).
@@ -69,28 +66,19 @@ namespace GwentAI.Practice
         // per-tree budget on the desktop (about 6,000), with a quick clock.
         // Fewer would not feel different from Easy's; more, from Hard's: by
         // the budget curve (about 90 Elo a doubling below 1,000, 27 above)
-        // 1,000 a tree sits near the 60% spacing bar against Hard
-        // (the client integration, "How the spacing is measured").
-        public static readonly Tier Normal = new Tier
+        // 1,000 per tree gives a clear change in strength against Hard.
+        public static readonly Tier Medium = new Tier
         {
-            Name = "normal", ThinkScale = 0.3, Iterations = 500, Personality = "polite",
+            Name = "medium", ThinkScale = 0.3, Iterations = 500, Personality = "polite",
         };
 
-        // Today's Practice form: nothing changes.
+        // Full search at the configured clock; do not reduce a higher configured cap.
         public static readonly Tier Hard = new Tier
         {
-            Name = "hard", Personality = "quiet",
+            Name = "hard", Iterations = 100000, Personality = "quiet",
         };
 
-        // The strongest this machine plays: native workers when the build has
-        // them, a longer clock (settled plays from 12.5 s, open ones to 30 s at
-        // the 20 s base) and a higher cap so a native tree is never cut short.
-        public static readonly Tier Impossible = new Tier
-        {
-            Name = "impossible", ThinkScale = 1.25, Iterations = 100000, Extend = 1.2, Personality = "cocky", NativeWorkers = true,
-        };
-
-        public static readonly Tier[] All = { Easy, Normal, Hard, Impossible };
+        public static readonly Tier[] All = { Easy, Medium, Hard };
 
         // The tier a value names: null for none (unset or empty); an unknown
         // name is refused, so a typo never plays another tier unseen.
@@ -122,20 +110,10 @@ namespace GwentAI.Practice
             return new TierBudget
             {
                 ThinkMs = Clock(tier, practice.ThinkMs),
-                Iterations = tier.Iterations > 0 ? tier.Iterations : practice.Iterations,
+                Iterations = tier == Hard ? Math.Max(tier.Iterations, practice.Iterations) : tier.Iterations > 0 ? tier.Iterations : practice.Iterations,
                 Extend = tier.Extend > 0 ? tier.Extend : practice.Extend,
-                RootSample = tier.RootSample > 0 ? tier.RootSample : practice.RootSample,
+                RootSample = tier == Hard ? 0 : tier.RootSample > 0 ? tier.RootSample : practice.RootSample,
             };
-        }
-
-        // Whether a rival (GWENT_AI_RIVALS=1, PracticeRivals) may take a game:
-        // only at full strength (no tier, hard or impossible) and with the
-        // roster deal, so the ladder's rating never counts an Easy, a Normal,
-        // a mirror or a surprise game. A rival wears its own personality, in
-        // place of the tier's.
-        public static bool RivalsPlay(Tier tier, DealMode deal)
-        {
-            return deal == DealMode.Roster && (tier == null || tier == Hard || tier == Impossible);
         }
 
         // The think clock a tier gives a base clock (GWENT_AI_THINK_MS's, or the

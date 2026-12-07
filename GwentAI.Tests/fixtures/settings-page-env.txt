@@ -1,11 +1,10 @@
 # GwentAI settings page (2026-10-31T23:00:00Z); source it or run scripts/run-local.sh; the registered form is env.registered
-# challenger: ismcts:1000:rh7:pisp5b:ps6.7:cx:odr
-export GWENT_AI_AGENT='Z:\Games\Example\it'"'"'s here\.runtime\playtest\ismcts-1000-rh7-pisp5b-ps6.7-cx-odr\agent.json'
-export GWENT_AI_THINK_MS=15000
+# challenger: custom
+export GWENT_AI_AGENT='Z:\Games\Example\it'"'"'s here\.runtime\playtest\custom\agent.json'
+export GWENT_V2_BUDGET=1024
 export GWENT_AI_EMOTES=0
 export GWENT_AI_EMOTE_RATE=chatty
 export GWENT_AI_ARENA=0
 export GWENT_AI_ARENA_DRAFT=scored
 export GWENT_AI_PROFILES=1
-export GWENT_PRACTICE_NATIVE_WORKERS=1
-export GWENT_AI_ITERATIONS=50000
+export GWENT_CUSTOM_FLAG=1

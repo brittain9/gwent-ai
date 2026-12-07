@@ -2,14 +2,7 @@ using System;
 
 namespace GwentAI.Practice
 {
-    // Casual mode against the fair search (GWENT_AI_CASUAL=1; off by default,
-    // and then CasualMatch patches nothing): the multiplayer menu's Casual
-    // pane starts a local game against our AI instead of a networked search.
-    //
-    // This class decides only: the matchmaking wait a person would see, what
-    // to do with a waiting search each frame, and the game record's kind. It
-    // reads plain numbers, never the client, so its rules are tested without
-    // it (GwentAI.Tests/CasualTests). CasualMatch is the client glue.
+    // Queue and record rules for local matches from the multiplayer menu.
     public static class Casual
     {
         public const string Variable = "GWENT_AI_CASUAL";
@@ -20,6 +13,12 @@ namespace GwentAI.Practice
         public const string PracticeKind = "practice";
         public const string ArenaKind = "arena";
         public const string CasualKind = "casual";
+        public const string RankedKind = "ranked";
+
+        public static bool IsLocalQueue(string gameType, bool casual, bool ranked)
+        {
+            return (gameType == "quick" && casual) || (gameType == "ranked" && ranked);
+        }
 
         // The "searching" wait before the match is found: log-normal around
         // the median, clamped, so most waits are a few seconds, some longer,
@@ -59,11 +58,11 @@ namespace GwentAI.Practice
             return elapsedSeconds >= waitSeconds ? Step.Start : Step.Wait;
         }
 
-        // An arena game is never casual: arena's own matchmaking type is
-        // arena, and its pending game wins if both were ever pending.
-        public static string RecordKind(bool arena, bool casual)
+        public static string RecordKind(bool arena, bool casual, bool ranked = false)
         {
-            return arena ? ArenaKind : casual ? CasualKind : PracticeKind;
+            if (arena) return ArenaKind;
+            if (ranked) return RankedKind;
+            return casual ? CasualKind : PracticeKind;
         }
     }
 }

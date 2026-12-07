@@ -3,42 +3,35 @@ using GwentAI.Search;
 
 namespace GwentAI.Practice
 {
-    // A tier on the search settings Practice installs (Tiers.cs).
+    // Applies difficulty tiers to the neural search budget:
+    // Easy = 128 sims, Medium = min(512, budget), Hard/unset = budget.Iterations.
     public static partial class Tiers
     {
-        // The tier's budget on the settings, before the search workers take
-        // them (PracticeAI.Install); the settings untouched without a tier.
-        public static void Apply(Tier tier, SearchSettings settings)
+        public static void Apply(Tier tier, SearchSettings settings, V2SearchTier budget = null)
         {
-            if (tier == null)
+            V2SearchTier resolved = budget ?? V2SearchTiers.Default;
+            settings.Extend = 1;
+            if (tier == Easy)
             {
-                return;
+                settings.Iterations = 128;
             }
-            TierBudget budget = Apply(tier, new TierBudget
+            else if (tier == Medium)
             {
-                ThinkMs = settings.TimeBudgetMs, Iterations = settings.Iterations, Extend = settings.Extend, RootSample = settings.RootSample,
-            });
-            if (budget.RootSample > 0 && settings.Prior == null)
-            {
-                throw new ArgumentException($"{Variable}={tier.Name} draws its play from the policy prior, and this agent plays without one (:nopi)");
+                settings.Iterations = Math.Min(512, resolved.Iterations);
             }
-            settings.TimeBudgetMs = budget.ThinkMs;
-            settings.Iterations = budget.Iterations;
-            settings.Extend = budget.Extend;
-            settings.RootSample = budget.RootSample;
+            else
+            {
+                settings.Iterations = resolved.Iterations;
+            }
         }
 
-        // The start line's words for the tier on the settings it set; empty
-        // without one.
         public static string Describe(Tier tier, SearchSettings settings, string personality)
         {
             if (tier == null)
             {
                 return "";
             }
-            return $"; tier {tier.Name}: up to {settings.Iterations} simulations a tree, a {settings.TimeBudgetMs} ms clock (hard ones up to {settings.TimeBudgetMs * settings.Extend} ms)" +
-                   (settings.RootSample > 0 ? $", the play drawn from the prior at temperature {settings.RootSample}" : "") +
-                   (tier.NativeWorkers ? ", native workers when the launcher has them" : "") +
+            return $"; difficulty {tier.Name}: {settings.Iterations} simulations" +
                    (personality != null ? $", personality {personality}" : "");
         }
     }

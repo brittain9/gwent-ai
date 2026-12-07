@@ -11,26 +11,50 @@ namespace GwentAI.Practice
     {
         public const string RatingsResource = "arena/card-ratings.json";
         public const string LearnedRatingsResource = "arena/card-ratings.learned.json";
+        private static readonly object s_CacheLock = new object();
+        private static ArenaDraft.Pools s_ClientPools;
+        private static string s_RatingsText;
+        private static string s_LearnedRatingsText;
         private static ArenaRatings s_Ratings;
         private static ArenaRatings s_LearnedRatings;
 
-        // The arena pool: the client's collectible base set (Belief.ArenaPool).
+        // The arena pool: the client's collectible base set (Belief.ArenaPool), cached once.
         public static ArenaDraft.Pools ClientPools()
         {
-            List<int> Ids(ECardTier tier) => Belief.ArenaPool(tier).Select(template => template.Id).ToList();
-            return new ArenaDraft.Pools(Ids(ECardTier.Gold), Ids(ECardTier.Silver), Ids(ECardTier.Bronze), Ids(ECardTier.Leader));
+            lock (s_CacheLock)
+            {
+                if (s_ClientPools == null)
+                {
+                    List<int> Ids(ECardTier tier) => Belief.ArenaPool(tier).Select(template => template.Id).ToList();
+                    s_ClientPools = new ArenaDraft.Pools(Ids(ECardTier.Gold), Ids(ECardTier.Silver), Ids(ECardTier.Bronze), Ids(ECardTier.Leader));
+                }
+                return s_ClientPools;
+            }
+        }
+
+        // Cached embedded ratings JSON text for both in-process and native worker drafts.
+        public static string RatingsText(bool learned)
+        {
+            lock (s_CacheLock)
+            {
+                if (learned)
+                {
+                    return s_LearnedRatingsText ?? (s_LearnedRatingsText = PracticeAI.Resource(typeof(ArenaDecks).Assembly, LearnedRatingsResource));
+                }
+                return s_RatingsText ?? (s_RatingsText = PracticeAI.Resource(typeof(ArenaDecks).Assembly, RatingsResource));
+            }
         }
 
         // The ratings embedded in the mod (data/arena/card-ratings.json).
         public static ArenaRatings Ratings()
         {
-            return s_Ratings ?? (s_Ratings = ArenaRatings.Parse(PracticeAI.Resource(typeof(ArenaDecks).Assembly, RatingsResource)).Complete(CardRoles.Loaded));
+            return s_Ratings ?? (s_Ratings = ArenaRatings.Parse(RatingsText(learned: false)).Complete(CardRoles.Loaded));
         }
 
         // The learned drafter's ratings, completed from the same local card data.
         public static ArenaRatings LearnedRatings()
         {
-            return s_LearnedRatings ?? (s_LearnedRatings = ArenaRatings.Parse(PracticeAI.Resource(typeof(ArenaDecks).Assembly, LearnedRatingsResource)).Complete(CardRoles.Loaded));
+            return s_LearnedRatings ?? (s_LearnedRatings = ArenaRatings.Parse(RatingsText(learned: true)).Complete(CardRoles.Loaded));
         }
 
         private static readonly Dictionary<double, ArenaDraftSampler> s_Samplers = new Dictionary<double, ArenaDraftSampler>();

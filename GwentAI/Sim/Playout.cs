@@ -42,7 +42,6 @@ namespace GwentAI.Sim
         // passes its agent's SearchSettings.CloneExact (:cx).
         public static Playout Clone(GameController source, Func<PlayerManager, EPlayerId, Player> seat, bool exact = false)
         {
-            long t0 = PhaseClock.Start();
             GameController clonedGame;
             // The client's targeting-history Copy reverses its list mapping and
             // clears the source. Intercept it before Clone, not in a later repair.
@@ -51,8 +50,6 @@ namespace GwentAI.Sim
                 clonedGame = source.Clone();
             }
             Playout playout = new Playout(clonedGame);
-            PhaseClock.Stop(Phase.CloneEngine, t0);
-            long t1 = PhaseClock.Start();
             GameController game = playout.Game;
             PlayerManager players = game.PlayerManager;
             for (int i = 0; i < players.Players.Length; i++)
@@ -64,8 +61,6 @@ namespace GwentAI.Sim
                 player.Restrictions.SetEnabledActions(AllActions);
                 players.Players[i] = player;
             }
-            PhaseClock.Stop(Phase.CloneSeats, t1);
-            long t2 = PhaseClock.Start();
             // The copy inherits the original's pause requests but not the
             // TimeManager timers that release them (TimeManager.Copy copies
             // nothing), so a presentation delay such as the one after both
@@ -87,7 +82,6 @@ namespace GwentAI.Sim
             }
             AfterClone?.Invoke(source, game);
             playout.Game.EventManager.OnGameEnded.CoreEvent.AddListener(playout.OnGameEnded);
-            PhaseClock.Stop(Phase.CloneRepair, t2);
             return playout;
         }
 
@@ -247,7 +241,7 @@ namespace GwentAI.Sim
             }
             List<AbilityInstance> originals = source.AbilityManager.ActiveInstances;
             List<AbilityInstance> copies = copy.AbilityManager.ActiveInstances;
-            int[] shares = OracleFormat.ShareGroups(originals.Select(instance => (object)instance.TriggerInfo).ToList());
+            int[] shares = ShareGroups(originals.Select(instance => (object)instance.TriggerInfo).ToList());
             for (int i = 0; i < copies.Count && i < originals.Count; i++)
             {
                 if (shares[i] != i && copies[i].Id == originals[i].Id)
@@ -255,6 +249,25 @@ namespace GwentAI.Sim
                     s_SetTriggerInfo.Invoke(copies[i], new object[] { copies[shares[i]].TriggerInfo });
                 }
             }
+        }
+
+        private static int[] ShareGroups(List<object> items)
+        {
+            int[] groups = new int[items.Count];
+            for (int i = 0; i < items.Count; i++)
+            {
+                groups[i] = i;
+                if (items[i] == null) continue;
+                for (int j = 0; j < i; j++)
+                {
+                    if (ReferenceEquals(items[i], items[j]))
+                    {
+                        groups[i] = j;
+                        break;
+                    }
+                }
+            }
+            return groups;
         }
 
         private static void MapRows(List<Location> rows, List<Location> originals, BoardManager board)
@@ -271,15 +284,7 @@ namespace GwentAI.Sim
         // re-delivered to the copy's own.
         public bool Run(int maxUpdates)
         {
-            long start = PhaseClock.Start();
-            try
-            {
-                return RunUpdates(maxUpdates);
-            }
-            finally
-            {
-                PhaseClock.Stop(Phase.Run, start);
-            }
+            return RunUpdates(maxUpdates);
         }
 
         private bool RunUpdates(int maxUpdates)

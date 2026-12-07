@@ -72,7 +72,6 @@ namespace GwentAI.Tests
         [Fact]
         public void EveryProfileNameChoosesItsProfile()
         {
-            // A rival pins one of these names (PracticeEmotes.Begin's personality).
             Assert.Equal(new[] { "polite", "quiet", "cocky", "friendly" }, Personality.Names);
             foreach (string name in Personality.Names)
             {

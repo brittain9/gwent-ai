@@ -53,6 +53,8 @@ namespace GwentAI.Practice
 
         private static double Now => s_Clock.Elapsed.TotalSeconds;
 
+        public static void Clear() => s_Current = null;
+
         public static void Install(HarmonyLib.Harmony harmony, Action<string> log)
         {
             s_Log = log;
@@ -72,7 +74,7 @@ namespace GwentAI.Practice
         }
 
         // The persona whose GG habits this game follows: the game's
-        // personality's look style (GWENT_AI_PERSONALITY's or a rival's),
+        // personality's look style (GWENT_AI_PERSONALITY's),
         // else the emote persona the look follows (PracticeEmotes.StyleFor).
         private static Emotes.Persona GoodGamePersona(GameController controller, int seed)
         {

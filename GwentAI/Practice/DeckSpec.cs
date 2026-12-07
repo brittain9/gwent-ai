@@ -1,11 +1,10 @@
 using System.Collections.Generic;
-using GwentGameplay;
 
 namespace GwentAI.Practice
 {
     // A deck as its JSON file holds it (the roster's deck files, the decks
     // the search workers receive): the leader and the cards by template id.
-    public class DeckSpec
+    public partial class DeckSpec
     {
         public string Name;
         public string Faction;
@@ -20,24 +19,11 @@ namespace GwentAI.Practice
         // profile plays.
         public string Kind;
         public string Owner;
-        // A deck variant made for one opponent faction (the deck generator
-        // versus=auto, EFactionId name): dealt only against a human deck of
+        public string Tier;
+        public string Source;
+        // A deck variant made for one opponent faction (by faction name): dealt only against a human deck of
         // that faction. Null: against any.
         public string Versus;
-
-        public BattleDeck ToBattleDeck()
-        {
-            List<CardDefinition> cards = new List<CardDefinition>();
-            foreach (CardRef card in Cards)
-            {
-                for (int i = 0; i < card.Count; i++)
-                {
-                    cards.Add(new CardDefinition(card.Id, isPremium: false));
-                }
-            }
-            EFactionId faction = (EFactionId)System.Enum.Parse(typeof(EFactionId), Faction);
-            return new BattleDeck(faction, new CardDefinition(Leader.Id, isPremium: false), cards, Name);
-        }
     }
 
     public class CardRef

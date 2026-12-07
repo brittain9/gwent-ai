@@ -5,13 +5,15 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
-using GwentAI.Learn;
+using GameplayVisuals.Battle;
 using GwentAI.Search;
 using GwentAI.Sim;
 using GwentCore;
 using GwentGameplay;
 using GwentGameplay.Settings;
 using GwentGameplay.AI;
+using GwentTools;
+using GwentVisuals;
 using HarmonyLib;
 using Newtonsoft.Json;
 
@@ -50,8 +52,6 @@ namespace GwentAI.Practice
         // without them: Practice as before); the personality the tier wears;
         // the current game's deal as its record names it.
         private static Tier s_Tier;
-        private static DealMode s_Deal;
-        private static string s_Personality;
         private static string s_Dealt;
         // The local profile's name: a deck tagged with it (DeckSpec.Owner) is
         // never in the AI's prior when that profile plays.
@@ -61,6 +61,8 @@ namespace GwentAI.Practice
         // (Belief.ArenaDeck, no meta decks), and whether the current game is
         // an arena game (ArenaMatch).
         private static Belief s_ArenaBelief;
+        private static SearchSettings s_ArenaSettings;
+        private static List<DeckSpec> s_PracticePrior;
         private static bool s_ArenaGame;
         private static Action<string> s_Log;
         private static string s_GamesDir;
@@ -76,10 +78,17 @@ namespace GwentAI.Practice
         // (SearchProtocol), so the workers hold the arena belief for an
         // arena game only.
         private static WorkerSearch s_ArenaWorkers;
+        private static List<string> s_WorkerEndpoints;
+        private static HashSet<string> s_RankedDeckNames;
+        private static List<DeckSpec> s_RankedPrior;
+        private static Belief s_RankedBelief;
+        private static SearchSettings s_BaseSettings;
+        private static SearchSettings s_RankedSettings;
+        private static WorkerSearch s_RankedWorkers;
+        private static V2SearchTier s_SearchBudget;
+        private static V2SearchTier s_ArenaBudget;
         private static PracticeOptions s_Options = new PracticeOptions();
-        private static int s_ThinkMs = DefaultThinkMs;
-        // The think clock the settings page set for the next game (SettingsPage); 0: none.
-        private static int s_NextThinkMs;
+        private const int DefaultThinkMs = 10000;
         // False: the mod leaves Practice to the client's own AI.
         public static bool Enabled = true;
         // The next game's seed when set (code that drives the AI can set
@@ -96,58 +105,13 @@ namespace GwentAI.Practice
         {
             return (seed & 1) == 0 ? EStartingPlayer.Bottom : EStartingPlayer.Top;
         }
-        // At most this many simulated games per decision, and about ThinkMs
-        // of search for a play; time binds first. Under
-        // 10 s is typical; longer only for big plays, up to 30 s.
-        private const int DefaultIterations = 50000;
-        // A play decision stops at the floor, half of ThinkMs, in most cases.
-        // A 10 s budget gives a 5 s floor; open decisions run on to
-        // ThinkExtend times it (15 s). GWENT_AI_THINK_MS overrides the budget.
-        private const int DefaultThinkMs = 10000;
-        // The adaptive budget (settled decisions stop from half of ThinkMs, open
-        // ones run on to DefaultPlay.ThinkExtend times it) and the mulligan's
-        // scale (DefaultPlay.ThinkMulliganScale) are PracticeBudget's.
-        // No first pass in round 1 before the AI has played a card (SearchSettings.NoEarlyPass).
         private const bool NoEarlyPass = false;
-        // In round 1, while the opponent has not passed, no pass while the AI holds more than this many cards (0: off).
         private const int EarlyPassHand = 7;
-        // Exploration at the opponent's nodes (negative: the same constant as the AI's own).
-        private const double OpponentExploration = -1;
-        // Rollouts keep golds and the leader in rounds they can afford to lose (negative: off).
-        private const double KeepPremium = -1;
-        // The own deck is reshuffled by moving cards, which keep their buffs (Belief.KeepDeckState).
         private const bool KeepDeckState = true;
-        // Rollouts answer a threat with removal or weather at this chance (0: off).
-        private const double ThreatAware = DefaultPlay.ThreatAware;
-        // Ties among the best plays go to the economical step within this gap (negative: off).
-        private const double EconomyTieBreak = DefaultPlay.EconomyTieBreak;
-        // No resigning pass in a lost round 3 (SearchSettings.NoResign).
-        private const bool NoResign = DefaultPlay.NoResign;
-        // The search's prior is the policy net embedded in the mod (PUCT; PracticeBudget.LoadDefaultPrior).
-        private const bool PolicyPrior = true;
-        // A match-winning pass is taken at once, with no search (SearchSettings.PassToWin).
-        private const bool PassToWin = true;
-        // Every draw the search makes comes from SplitMix64 (SearchSettings.SearchRandom).
+        private const bool NoResign = true;
         private const bool SearchRandom = true;
-        // The opponent's deck is drawn from a posterior over the known decks (Belief.PosteriorDecks).
         private const bool PosteriorDecks = true;
-        // The score margin's weight in a finished simulation's reward (0: off).
-        private const double Margin = DefaultPlay.Margin;
-        // A card that may aim at either side aims a damage at the opponent and a boost at itself.
-        private const bool RolloutAim = true;
-        // The round-1 winner's chance to pass a dry round in a rollout.
-        private const double DryPass = DefaultPlay.DryPass;
-        // The PUCT constant (SearchSettings.CPuct).
-        private const double CPuct = DefaultPlay.CPuct;
-        // The embedded value net scores the leaf cuts from round DefaultPlay.NetFromRound on.
-        private const bool UseDefaultValueNet = true;
-        // The softmax temperature of the policy prior (SearchSettings.PriorTemperature).
-        private const double PriorTemperature = DefaultPlay.PriorTemperature;
-        // A tie at a target or choice goes to the step that ends the round with the better score margin.
-        private const bool TieMargin = true;
-        // The opponent's deck order is sampled too, so a card put back at random is not drawn at its real place.
         private const bool ShuffleOpponentDeck = true;
-        // A play's steps also list the slots beside the AI's own units that read their neighbours.
         private const bool NeighbourSlots = true;
         public static bool Installed => s_Settings != null;
 
@@ -173,21 +137,13 @@ namespace GwentAI.Practice
             // local card table before any game hooks are applied.
             _ = CardRoles.Loaded;
             Assembly assembly = typeof(PracticeAI).Assembly;
-            s_ThinkMs = ThinkMs();
-            s_Settings = s_Options.Settings ?? DefaultSettings(assembly);
-            // A tier is a budget on the loaded agent, set before the workers take the settings.
-            s_Tier = Tiers.Current;
-            s_Deal = DealModes.Current;
-            Tiers.Apply(s_Tier, s_Settings);
-            if (s_Tier != null)
-            {
-                s_ThinkMs = s_Settings.TimeBudgetMs;
-            }
-            s_Personality = Tiers.WearPersonality(s_Tier);
-            if (Rivals.Enabled && !Tiers.RivalsPlay(s_Tier, s_Deal))
-            {
-                s_Log($"Rivals: none this session: only a hard or impossible tier with the roster deal counts in the ladder (tier {Tiers.RecordName(s_Tier)}, deal {DealModes.Name(s_Deal)})");
-            }
+            List<string> workers = s_WorkerEndpoints = WorkerSearch.Endpoints();
+            s_SearchBudget = V2SearchTiers.Current;
+            s_Settings = s_Options.Settings ?? DefaultSettings();
+            s_BaseSettings = s_Settings.Clone();
+            s_Tier = PracticeTier();
+            Tiers.Apply(s_Tier, s_Settings, s_SearchBudget);
+            string personality = Tiers.WearPersonality(s_Tier);
             // local_session.py sets the directory; without it, the project's
             // games directory, as Wine sees it.
             s_GamesDir = Environment.GetEnvironmentVariable("GWENT_GAMES_DIR");
@@ -202,32 +158,42 @@ namespace GwentAI.Practice
             string mods = Path.GetDirectoryName(assembly.Location);
             s_Roster = Roster.Load(Path.Combine(mods, "GwentAI-roster"), Path.Combine(mods, "GwentAI-layers.json"));
             s_RosterDecks = s_Roster.Count > 0 && Environment.GetEnvironmentVariable("GWENT_PRACTICE_DECKS") != "practice";
-            List<DeckSpec> prior = s_Options.NoMeta ? new List<DeckSpec>() : s_Roster.Prior(Human);
+            List<DeckSpec> prior = s_PracticePrior = s_Options.NoMeta ? new List<DeckSpec>() : s_Roster.Prior(Human);
             s_Belief = s_Options.Belief != null ? s_Options.Belief(prior) : DefaultBelief(prior);
-            List<string> workers = WorkerSearch.Endpoints();
             if (workers.Count > 0)
             {
-                s_Workers = new WorkerSearch(workers, s_Settings, s_Belief, prior, log);
+                s_Workers = new WorkerSearch(workers, s_Settings, s_Belief, log, ranked: false,
+                    tier: s_SearchBudget, tierLabel: PracticeTierLabel(s_Tier, s_SearchBudget));
             }
             // The start line before any patch, so nothing after the seat's
             // patches can fail.
-            string start = s_Options.SeatLabel != null
-                ? $"Practice AI: {s_Options.SeatLabel}; {s_Roster.Count} roster decks ({(s_RosterDecks ? "AI decks drawn from them" : "client Practice decks")}); " +
-                  $"games recorded to {s_GamesDir ?? "(nowhere)"}"
-                : $"Practice AI: fair search{(s_Options.Label == null ? "" : " " + s_Options.Label)}, up to {s_Settings.Iterations} iterations or {s_ThinkMs} ms per decision (hard ones up to {s_ThinkMs * s_Settings.Extend} ms); " +
-                  $"{s_Roster.Count} roster decks ({(s_RosterDecks ? "AI decks drawn from them" : "client Practice decks")}); " +
-                  $"belief over {prior.Count} prior decks{(s_Belief.PosteriorDecks ? " (posterior decks)" : "")}{(s_Belief.OpponentStyle ? " (opponent style hand)" : "")}; " +
-                  (s_Settings.OpponentStyle ? (s_Settings.OpponentAnswers ? "opponent style rollouts with answers; " : "opponent style rollouts; ") : "") +
-                  $"games recorded to {s_GamesDir ?? "(nowhere)"}; " +
-                  (s_Workers == null ? "search in this process" : $"search on {s_Workers.Count} worker processes ({string.Join(", ", workers.ToArray())})") +
-                  "; " + PriorLine(s_Settings.Prior);
-            start += Tiers.Describe(s_Tier, s_Settings, s_Personality) + DealModes.Describe(s_Deal);
+            string start;
+            if (s_Options.SeatLabel != null)
+            {
+                start = $"Practice AI: {s_Options.SeatLabel}; {s_Roster.Count} roster decks ({(s_RosterDecks ? "AI decks drawn from them" : "client Practice decks")}); " +
+                        $"games recorded to {s_GamesDir ?? "(nowhere)"}" +
+                        Tiers.Describe(s_Tier, s_Settings, personality) + DealModes.Describe(DealModes.Current);
+            }
+            else
+            {
+                string tierNote = s_Tier != null ? $", difficulty {s_Tier.Name}" : "";
+                string personalityNote = personality != null ? $", personality {personality}" : "";
+                start = $"Practice AI: neural search, budget {s_SearchBudget.Label} ({s_SearchBudget.Worlds}w x {s_SearchBudget.IterationsPerWorld}i){tierNote}{personalityNote}; " +
+                        $"{s_Roster.Count} roster decks ({(s_RosterDecks ? "AI decks drawn from them" : "client Practice decks")}); " +
+                        $"games recorded to {s_GamesDir ?? "(nowhere)"}; " +
+                        (workers.Count > 0 ? $"worker ({string.Join(", ", workers.ToArray())})" : "no worker configured") +
+                        DealModes.Describe(DealModes.Current);
+            }
             if (ArenaMatch.Enabled)
             {
                 // A failed arena install must not take the search patches
                 // below down with it: Practice then plays without arena.
                 try
                 {
+                    s_ArenaSettings = s_BaseSettings.Clone();
+                    s_ArenaBudget = s_SearchBudget;
+                    s_ArenaSettings.Iterations = s_ArenaBudget.Iterations;
+                    s_ArenaSettings.Extend = 1;
                     s_ArenaBelief = DefaultBelief(new List<DeckSpec>());
                     s_ArenaBelief.ArenaDeck = true;
                     s_ArenaBelief.ArenaDraftModel = ArenaDraft.BeliefSelected(Environment.GetEnvironmentVariable(ArenaDraft.BeliefVariable), out double draftTemperature);
@@ -239,7 +205,8 @@ namespace GwentAI.Practice
                     }
                     if (s_Workers != null)
                     {
-                        s_ArenaWorkers = new WorkerSearch(workers, s_Settings, s_ArenaBelief, new List<DeckSpec>(), log);
+                        s_ArenaWorkers = new WorkerSearch(workers, s_ArenaSettings, s_ArenaBelief, log, ranked: false,
+                            tier: s_ArenaBudget, tierLabel: s_ArenaBudget.Name);
                     }
                     ArenaMatch.Install(harmony, log);
                 }
@@ -250,10 +217,23 @@ namespace GwentAI.Practice
                     log("Arena: not installed (Practice plays without it): " + ex);
                 }
             }
-            // Casual against the search (Casual) and the good-game exchange
-            // (GoodGames): each one's failure leaves the client's own Casual
-            // pane or end screen, and Practice plays on.
-            if (Casual.Enabled)
+            if (LocalProgression.Enabled)
+            {
+                try
+                {
+                    s_RankedDeckNames = Roster.RankedDeckNames(Resource(assembly, "decks/development-folds.json"));
+                }
+                catch (Exception ex)
+                {
+                    s_RankedDeckNames = new HashSet<string>(StringComparer.Ordinal);
+                    log("Ranked: development roster unavailable, using local client decks: " + ex);
+                }
+                s_RankedPrior = s_Options.NoMeta ? new List<DeckSpec>() : s_Roster.RankedPrior(Human, s_RankedDeckNames);
+                s_RankedBelief = DefaultBelief(s_RankedPrior);
+            }
+            // Local matchmaking and the good-game exchange are independent
+            // of the search used in the Practice menu.
+            if (Casual.Enabled || LocalProgression.Enabled)
             {
                 try
                 {
@@ -261,7 +241,7 @@ namespace GwentAI.Practice
                 }
                 catch (Exception ex)
                 {
-                    log("Casual: not installed (the Casual pane searches as the client does): " + ex);
+                    log("Local matchmaking could not be installed: " + ex);
                 }
             }
             if (GoodGames.Enabled)
@@ -294,6 +274,9 @@ namespace GwentAI.Practice
         // own AI plays Practice.
         private static void PatchSeat(HarmonyLib.Harmony harmony)
         {
+            MethodBase factory = AccessTools.Method(typeof(BattleSetupFactory), nameof(BattleSetupFactory.CreateVsAI));
+            MethodInfo enter = AccessTools.Method(typeof(PracticeAI), nameof(CreateVsAIPrefix));
+            MethodInfo leave = AccessTools.Method(typeof(PracticeAI), nameof(CreateVsAIFinalizer));
             MethodBase[] originals =
             {
                 AccessTools.Method(typeof(AIPlayer), nameof(AIPlayer.OnRequestReceived)),
@@ -309,6 +292,7 @@ namespace GwentAI.Practice
             int applied = 0;
             try
             {
+                harmony.Patch(factory, prefix: new HarmonyMethod(enter), finalizer: new HarmonyMethod(leave));
                 harmony.Patch(originals[0], prefix: new HarmonyMethod(patches[0]));
                 applied++;
                 harmony.Patch(originals[1], prefix: new HarmonyMethod(patches[1]));
@@ -317,6 +301,8 @@ namespace GwentAI.Practice
             }
             catch (Exception)
             {
+                harmony.Unpatch(factory, enter);
+                harmony.Unpatch(factory, leave);
                 // Only this class's patches: the harmony instance may hold
                 // the host's own.
                 for (int index = 0; index < applied; index++)
@@ -334,117 +320,64 @@ namespace GwentAI.Practice
             }
         }
 
-        // The prior's name and the first 16 hex digits of the sha256 of the
-        // bytes it was read from: for the default prior, the embedded net
-        // after its card columns are filled (PolicyModel), which must equal
-        // the fitted file's.
-        private static string PriorLine(PolicyNet prior)
+        private static void CreateVsAIPrefix(BattleDefinition definition, out bool? __state)
         {
-            if (prior == null)
+            // If the client cannot provide its Practice asset list, leave the
+            // battle to its own AI rather than alter a potentially scripted one.
+            __state = PracticeBattleScope.Enter(false);
+            try
             {
-                return "no policy prior";
+                BattleDefinitionHolder holder = ASingleton<BattleDefinitionHolder>.Instance;
+                bool scripted = definition != null && (definition.BattleType == BattleDefinition.EBattleType.Challenges ||
+                                                       definition.BattleType == BattleDefinition.EBattleType.HolidayEvent);
+                bool eligible = PracticeBattleScope.IsPracticeAsset(definition, holder == null ? null : holder.PracticeBattles, scripted);
+                PracticeBattleScope.Enter(eligible);
             }
-            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            catch (Exception ex)
             {
-                string hex = BitConverter.ToString(sha.ComputeHash(prior.Bytes)).Replace("-", "").ToLowerInvariant();
-                return $"policy prior {prior.Name} sha256 {hex.Substring(0, 16)}";
+                s_Log("Practice AI: could not identify the battle; leaving it to the client: " + ex.Message);
             }
         }
 
-        // The time budget per decision: GWENT_AI_THINK_MS, else DefaultThinkMs.
-        public static int ThinkMs()
+        private static Exception CreateVsAIFinalizer(Exception __exception, bool? __state)
         {
-            string thinkMs = Environment.GetEnvironmentVariable("GWENT_AI_THINK_MS");
-            return string.IsNullOrEmpty(thinkMs) ? DefaultThinkMs : int.Parse(thinkMs);
+            PracticeBattleScope.Leave(__state);
+            return __exception;
         }
 
-        // The simulation cap per decision: GWENT_AI_ITERATIONS, else DefaultIterations.
-        public static int Iterations()
-        {
-            string iterations = Environment.GetEnvironmentVariable("GWENT_AI_ITERATIONS");
-            return string.IsNullOrEmpty(iterations) ? DefaultIterations : int.Parse(iterations);
-        }
-
-        // The round evaluator, with the embedded value net from the default round on unless
-        // UseDefaultValueNet is off. DefaultSettings calls it.
-        private static IRoundEvaluator Scoring(Evaluator round)
-        {
-            return UseDefaultValueNet ? PracticeBudget.WithDefaultValueNet(round, loaded => { }) : round;
-        }
-
-        // The default search settings: Practice's own budget and the
-        // defaults above.
-        public static SearchSettings DefaultSettings(Assembly assembly)
+        public static SearchSettings DefaultSettings()
         {
             return new SearchSettings
             {
-                Iterations = Iterations(),
-                TimeBudgetMs = ThinkMs(),
-                Extend = DefaultPlay.ThinkExtend,
-                MulliganScale = DefaultPlay.ThinkMulliganScale,
+                Iterations = V2SearchTiers.Current.Iterations,
+                TimeBudgetMs = DefaultThinkMs,
+                Extend = 1,
+                MulliganScale = 1,
                 NoEarlyPass = NoEarlyPass,
                 EarlyPassHand = EarlyPassHand,
                 EarlyPassMargin = -1,
-                OpponentExploration = OpponentExploration,
-                KeepPremium = KeepPremium,
-                ThreatAware = ThreatAware,
-                EconomyTieBreak = EconomyTieBreak,
                 NoResign = NoResign,
-                PassToWin = PassToWin,
+                PassToWin = false,
                 SearchRandom = SearchRandom,
-                OpponentStyle = (DefaultPlay.OpponentStyle & 2) != 0,
-                OpponentAnswers = (DefaultPlay.OpponentStyle & 4) != 0,
-                SelfPlayStyle = (DefaultPlay.OpponentStyle & 8) != 0,
-                Margin = Margin,
-                RolloutAim = RolloutAim,
-                DryPass = DryPass,
-                CPuct = CPuct,
-                PriorTemperature = PriorTemperature,
-                TieMargin = TieMargin,
                 NeighbourSlots = NeighbourSlots,
-                Evaluator = Scoring(Evaluator.Parse(Resource(assembly, "eval/round.json"))),
-                Prior = PolicyPrior ? PracticeBudget.LoadDefaultPrior() : null,
             };
         }
 
-        // The opponent style's bits (DefaultPlay.OpponentStyle: 1 the
-        // belief's hold weights, 2 the opponent seat's rollout play, 4 its
-        // answer cards, 8 the self-play fitted set in place of the recorded
-        // games'): DefaultSettings and DefaultBelief both read them.
         public static Belief DefaultBelief(List<DeckSpec> prior)
         {
             return new Belief(prior)
             {
                 KeepDeckState = KeepDeckState,
-                OpponentStyle = (DefaultPlay.OpponentStyle & 1) != 0,
-                SelfPlayStyle = (DefaultPlay.OpponentStyle & 8) != 0,
                 PosteriorDecks = PosteriorDecks,
                 ShuffleOpponentDeck = ShuffleOpponentDeck,
             };
         }
 
-        // The settings page's think clock, set at the next game's start
-        // (SetupHumanVsAIPostfix), so a game's record and all its decisions
-        // keep one clock. Main thread.
-        public static void ThinkMsFromNextGame(int ms)
-        {
-            s_NextThinkMs = ms;
-        }
-
-        // The spec of the agent in Practice's seat (null: Practice's
-        // defaults), and whether its search is bounded by work units, which
-        // ignore the clock; for the settings page.
         public static string Label => s_Options.Label;
-        public static bool WorkBudget => s_Settings != null && s_Settings.WorkBudgetMs > 0;
-
-        // The installed search settings, belief and worker search (null:
-        // none), for a seat that Configure's SeatFactory builds.
         public static SearchSettings Settings => s_Settings;
-        // The difficulty tier this process plays (GWENT_AI_TIER at start); null: none, today's form.
         public static Tier Tier => s_Tier;
         public static Belief BeliefModel => s_Belief;
         public static ISearch Workers => s_Workers;
-        // The current game's record file name; null when none is recorded.
         public static string RecordFile => s_Record?.FileName;
 
         // Retain a game stopped by its host before the controller is disposed.
@@ -464,7 +397,6 @@ namespace GwentAI.Practice
         {
             CasualMatch.Update();
             PracticeGoodGame.Update();
-            PracticeRivals.Update();
             // A personality's reply or reaction whose time has come, before
             // the seats, so a seat that waits for it (Seat.Start) can start in
             // this frame.
@@ -499,20 +431,22 @@ namespace GwentAI.Practice
             }
         }
 
-        // The workers that search for the current game's seat.
-        private static WorkerSearch SeatWorkers => s_ArenaGame ? s_ArenaWorkers : s_Workers;
-
+        // Each seat keeps the settings and worker context chosen for its match.
         private static Seat SeatOf(AIPlayer player)
         {
-            if (!player.CurrentGameController.IsMainController)
+            if (!player.CurrentGameController.IsMainController || !PracticeBattleScope.Allows(player.CurrentGameController))
             {
                 return null;
             }
             if (!s_Seats.TryGetValue(player, out Seat seat))
             {
-                seat = s_Seats[player] = s_Options.SeatFactory != null
-                    ? new Seat(player, s_Options.SeatFactory(player))
-                    : new Seat(player, new FairSeat(new FairAgent(s_Settings, s_ArenaGame ? s_ArenaBelief : s_Belief, checkFairness: false, SeatWorkers)));
+                SearchSettings settings = s_RankedSettings ?? (s_ArenaGame ? s_ArenaSettings : s_Settings);
+                WorkerSearch workers = s_RankedSettings != null ? s_RankedWorkers : s_ArenaGame ? s_ArenaWorkers : s_Workers;
+                Belief belief = s_RankedSettings != null ? s_RankedBelief : s_ArenaGame ? s_ArenaBelief : s_Belief;
+                IPracticeSeat answerer = s_RankedSettings == null && s_Options.SeatFactory != null
+                    ? s_Options.SeatFactory(player)
+                    : new FairSeat(new FairAgent(settings, belief, checkFairness: false, workers));
+                seat = s_Seats[player] = new Seat(player, answerer, settings, workers, DefaultThinkMs);
             }
             return seat;
         }
@@ -566,6 +500,22 @@ namespace GwentAI.Practice
             {
                 return;
             }
+            PracticeBattleScope.Remember(__instance);
+            if (!PracticeBattleScope.Allows(__instance))
+            {
+                s_Record?.End(null, "Abandoned");
+                s_Record = null;
+                foreach (Seat left in s_Seats.Values) left.Leave();
+                s_Seats.Clear();
+                LiveGame.Current?.End();
+                s_Emotes = null;
+                s_Look = null;
+                s_ArenaGame = false;
+                s_RankedSettings = null;
+                PracticeGoodGame.Clear();
+                DevOverlay.EndMatch();
+                return;
+            }
             int seed;
             EStartingPlayer starter;
             lock (s_Random)
@@ -582,16 +532,17 @@ namespace GwentAI.Practice
             // drafted deck in the human's seat, a drafted deck in the AI's.
             ArenaMatch.Game arena = s_ArenaBelief != null ? ArenaMatch.TakeNext() : null;
             s_ArenaGame = arena != null;
-            // A casual match (CasualMatch, GWENT_AI_CASUAL=1): Practice's game
-            // from the multiplayer menu, the look always on, recorded as casual.
+            // Local multiplayer also uses the same underlying Practice battle.
             CasualMatch.Game casual = CasualMatch.TakeNext();
+            LocalProgression.Track(__instance, arena != null, casual);
+            RankedOpponent ranked = arena == null && casual?.IsRanked == true ? RankedOpponent.ForRank(casual.PlayerRank) : null;
             if (casual != null)
             {
                 __instance.EventManager.OnGameEnded.CoreEvent.AddListener((winner, reason) => CasualMatch.RestoreIntro());
-                s_Log($"Casual game: searched {casual.SearchSeconds:0.0} s; the AI plays as in Practice");
+                s_Log(ranked == null
+                    ? $"Casual game: searched {casual.SearchSeconds:0.0} s; the AI plays as in Practice"
+                    : $"Ranked game at rank {casual.PlayerRank} against a {ranked.Name} opponent ({ranked.Iterations} sims)");
             }
-            // With GWENT_AI_RIVALS=1, the game's rival (PracticeRivals), chosen before the deal.
-            PracticeRivals.Game rival = null;
             if (arena != null)
             {
                 EPlayerId ai = __instance.PlayerManager.GetOpponentPlayerId(humanPlayerID);
@@ -599,18 +550,15 @@ namespace GwentAI.Practice
                 __instance.GameInstance.Settings.GetPlayerSettings(ai).Deck = arena.AiDeck.ToBattleDeck();
                 s_Log($"Arena AI deck: {arena.AiDeck.Name}, {arena.AiDeck.Cards.Sum(card => card.Count)} cards");
             }
+            else if (ranked != null)
+            {
+                s_Dealt = DealModes.DealRankedDeck(__instance, humanPlayerID, s_Roster, s_Random, Human, ranked, s_RankedDeckNames, s_Log);
+            }
             else
             {
                 // The AI's deck by the deal mode (DealModes), before the game
-                // deals it. A rival (GWENT_AI_RIVALS=1) takes only a roster
-                // deal of a full-strength tier (Tiers.RivalsPlay), so Easy,
-                // Normal, mirror and surprise games never count in its ladder;
-                // its taste picks the deck family.
-                if (s_Deal == DealMode.Roster && s_RosterDecks && Tiers.RivalsPlay(s_Tier, s_Deal))
-                {
-                    rival = PracticeRivals.Choose(seed, s_Roster, Human, s_Log);
-                }
-                s_Dealt = DealModes.DealAiDeck(s_Deal, __instance, humanPlayerID, s_Roster, s_RosterDecks, s_Random, Human, s_Log, rival?.Taste);
+                // deals it.
+                s_Dealt = DealModes.DealAiDeck(DealModes.Current, __instance, humanPlayerID, s_Roster, s_RosterDecks, s_Random, Human, s_Log);
             }
             // A game that never reached its end (left without a result) is
             // closed here: its record written as abandoned, its seat dropped.
@@ -620,25 +568,34 @@ namespace GwentAI.Practice
                 left.Leave();
             }
             s_Seats.Clear();
-            // The settings page's clock: after the left game's record is
-            // closed, before this game's first decision; a tier scales it.
-            if (s_NextThinkMs > 0)
+            RefreshPracticeDifficulty();
+            RefreshArenaBudget();
+            s_RankedSettings = ranked == null ? null : RankedSettings(ranked);
+            if (ranked != null && s_WorkerEndpoints.Count > 0)
             {
-                s_Settings.TimeBudgetMs = s_ThinkMs = Tiers.Clock(s_Tier, s_NextThinkMs);
-                s_NextThinkMs = 0;
-                s_Log($"Practice AI: think time {s_ThinkMs} ms per decision from this game on (settings page)");
+                if (s_RankedWorkers == null)
+                {
+                    s_RankedWorkers = new WorkerSearch(s_WorkerEndpoints, s_RankedSettings, s_RankedBelief, s_Log,
+                        ranked: true, tier: V2SearchTiers.Default, tierLabel: ranked.Name);
+                }
+                else
+                {
+                    s_RankedWorkers.UpdateSettings(s_RankedSettings, V2SearchTiers.Default, ranked.Name);
+                }
             }
             LiveGame live = LiveGame.Begin(__instance, seed);
-            // Before the record, whose game-end listener then sees the last taunt;
-            // a rival speaks with its own personality.
-            s_Emotes = PracticeEmotes.Begin(__instance, humanPlayerID, seed, s_Log, rival?.Rival.Personality);
-            // Before the record, whose game-end listener then sees the rating.
-            PracticeRivals.Begin(rival, __instance, humanPlayerID, seed, s_Log);
-            // Before the board is built, which shows the look; a rival wears its own.
-            s_Look = rival != null ? rival.Look : PracticeProfiles.Apply(__instance, humanPlayerID, seed, s_Log, force: casual != null);
+            EPlayerId aiSeat = __instance.PlayerManager.GetOpponentPlayerId(humanPlayerID);
+            string aiDeckName = __instance.GameInstance.Settings.GetPlayerSettings(aiSeat).Deck?.Name;
+            DevOverlay.BeginMatch("Gwent AI", OverlayTierLabel(arena != null, ranked), aiDeckName);
+            __instance.EventManager.OnGameEnded.CoreEvent.AddListener((winner, reason) => DevOverlay.EndMatch());
+            // Before the record, whose game-end listener then sees the last taunt.
+            s_Emotes = PracticeEmotes.Begin(__instance, humanPlayerID, seed, s_Log);
+            // Before the board is built, which shows the look.
+            s_Look = PracticeProfiles.Apply(__instance, humanPlayerID, seed, s_Log, force: casual != null);
             if (s_GamesDir != null)
             {
-                s_Record = new GameRecord(__instance, humanPlayerID, live, s_GamesDir, s_Settings, s_Seats, s_Emotes, s_Look, s_Log, arena, casual);
+                s_Record = new GameRecord(__instance, humanPlayerID, live, s_GamesDir, s_RankedSettings ?? (s_ArenaGame ? s_ArenaSettings : s_Settings),
+                    s_Seats, s_Emotes, s_Look, s_Log, arena, casual, ranked);
                 s_Record.Begin();
             }
             // With GWENT_AI_GG=1: the end screen's good-game exchange, added to the record after its end.
@@ -655,6 +612,102 @@ namespace GwentAI.Practice
             }
         }
 
+        // Plain desktop sessions start on Hard. Headless searches can supply a
+        // complete budget without selecting a tier.
+        private static Tier PracticeTier() =>
+            Tiers.Current ?? (string.IsNullOrEmpty(ModSettings.EnabledPlaytestFile) ? null : Tiers.Hard);
+
+        private static string PracticeTierLabel(Tier tier, V2SearchTier budget)
+        {
+            if (tier == Tiers.Easy)
+            {
+                return Tiers.Easy.Name;
+            }
+            if (tier == Tiers.Medium)
+            {
+                return Tiers.Medium.Name;
+            }
+            return (budget ?? V2SearchTiers.Default).Name;
+        }
+
+        private static string OverlayTierLabel(bool isArena, RankedOpponent ranked)
+        {
+            if (ranked != null)
+            {
+                return $"{ranked.Name}/{ranked.Iterations}";
+            }
+            V2SearchTier activeBudget = isArena ? (s_ArenaBudget ?? V2SearchTiers.Current) : (s_SearchBudget ?? V2SearchTiers.Current);
+            if (isArena)
+            {
+                return activeBudget.Name;
+            }
+            if (s_Tier == Tiers.Easy)
+            {
+                return "Easy/128";
+            }
+            if (s_Tier == Tiers.Medium)
+            {
+                return $"Med/{Math.Min(512, activeBudget.Iterations)}";
+            }
+            return activeBudget.Name;
+        }
+
+        private static void RefreshPracticeDifficulty()
+        {
+            Tier tier = PracticeTier();
+            V2SearchTier budget = V2SearchTiers.Current;
+            if (tier == s_Tier && budget == s_SearchBudget)
+            {
+                return;
+            }
+
+            SearchSettings settings = s_BaseSettings.Clone();
+            Tiers.Apply(tier, settings, budget);
+            string tierLabel = PracticeTierLabel(tier, budget);
+            if (s_Workers != null)
+            {
+                s_Workers.UpdateSettings(settings, budget, tierLabel);
+            }
+            else if (s_WorkerEndpoints.Count > 0)
+            {
+                s_Workers = new WorkerSearch(s_WorkerEndpoints, settings, s_Belief, s_Log, ranked: false,
+                    tier: budget, tierLabel: tierLabel);
+            }
+            s_Settings = settings;
+            s_Tier = tier;
+            s_SearchBudget = budget;
+        }
+
+        private static void RefreshArenaBudget()
+        {
+            if (s_ArenaSettings == null)
+            {
+                return;
+            }
+            V2SearchTier budget = V2SearchTiers.Current;
+            if (budget == s_ArenaBudget && s_ArenaSettings.Iterations == budget.Iterations)
+            {
+                return;
+            }
+            SearchSettings settings = s_ArenaSettings.Clone();
+            settings.Iterations = budget.Iterations;
+            settings.Extend = 1;
+            s_ArenaSettings = settings;
+            s_ArenaBudget = budget;
+            s_ArenaWorkers?.UpdateSettings(settings, budget, budget.Name);
+        }
+
+        private static SearchSettings RankedSettings(RankedOpponent opponent)
+        {
+            SearchSettings settings = s_BaseSettings.Clone();
+            settings.TimeBudgetMs = DefaultThinkMs;
+            settings.Iterations = opponent.Iterations;
+            settings.MulliganScale = RankedOpponent.MulliganScale;
+            settings.Extend = 1;
+            settings.Oracle = settings.HandOracle = settings.ListOracle = false;
+            return settings;
+        }
+
         private static int NextSeed()
         {
             lock (s_Random)
@@ -666,6 +719,9 @@ namespace GwentAI.Practice
         private class Seat
         {
             private readonly AIPlayer m_Player;
+            private readonly SearchSettings m_Settings;
+            private readonly WorkerSearch m_Workers;
+            private readonly int m_ThinkMs;
             // Who answers: the search (FairSeat) or Configure's seat.
             public readonly IPracticeSeat Answerer;
             public ARequestAction Pending;
@@ -681,13 +737,20 @@ namespace GwentAI.Practice
             // game record.
             public int Fallbacks { get; private set; }
 
-            public Seat(AIPlayer player, IPracticeSeat answerer)
+            public Seat(AIPlayer player, IPracticeSeat answerer, SearchSettings settings, WorkerSearch workers, int thinkMs)
             {
                 m_Player = player;
+                m_Settings = settings;
+                m_Workers = workers;
+                m_ThinkMs = thinkMs;
                 Answerer = answerer;
                 player.CurrentGameController.EventManager.OnGameEnded.CoreEvent.AddListener((winner, reason) =>
                 {
                     Finished = true;
+                    if (Busy)
+                    {
+                        m_Workers?.CancelCurrent();
+                    }
                     answerer.GameEnded(winner);
                 });
             }
@@ -700,6 +763,8 @@ namespace GwentAI.Practice
                     return;
                 }
                 Finished = true;
+                m_Workers?.CancelCurrent();
+                DevOverlay.EndMatch();
                 Answerer.Left();
             }
 
@@ -710,6 +775,7 @@ namespace GwentAI.Practice
                 public TimeSpan ThinkTime;
                 // A personality has shaped ThinkTime (PracticeEmotes.Pause).
                 public bool Paced;
+                public int StatsBefore;
                 public List<Move> Moves;
                 public Exception Error;
                 public volatile bool Done;
@@ -729,7 +795,7 @@ namespace GwentAI.Practice
                     {
                         m_Job.Paced = true;
                         TimeSpan? paced = s_Emotes?.Pause(m_Player, m_Job.Request, m_Job.Moves, Answerer.Stats?.LastOrDefault(),
-                            m_Job.Clock.Elapsed, m_Job.ThinkTime, s_ThinkMs, s_Settings.Extend);
+                            m_Job.Clock.Elapsed, m_Job.ThinkTime, m_ThinkMs, m_Settings.Extend, nonStacking: true);
                         if (paced.HasValue)
                         {
                             m_Job.ThinkTime = paced.Value;
@@ -779,18 +845,16 @@ namespace GwentAI.Practice
                     return;
                 }
                 Pending = null;
-                if (SeatWorkers != null)
+                if (m_Workers != null)
                 {
-                    SeatWorkers.MoveCount = LiveGame.Current?.Moves.Count;
+                    m_Workers.MoveCount = LiveGame.Current?.Moves.Count;
                 }
                 Playout snapshot;
                 ARequestAction copy;
                 Player seat;
                 try
                 {
-                    // The seat's search copies this snapshot, so with :cx
-                    // (SearchSettings.CloneExact) it is an exact copy too.
-                    snapshot = Playout.Clone(live, (players, id) => new Player(players, id), s_Settings.CloneExact);
+                    snapshot = Playout.Clone(live, (players, id) => new Player(players, id));
                     copy = snapshot.Game.RequestManager.Requests.First(open => open.Id == request.Id && open.TargetPlayer == m_Player.Id);
                     seat = snapshot.Game.PlayerManager.GetPlayer(m_Player.Id);
                 }
@@ -801,7 +865,9 @@ namespace GwentAI.Practice
                     m_Job = new Job { Request = request, Error = ex, Done = true };
                     return;
                 }
-                Job job = m_Job = new Job { Request = request, ThinkTime = ThinkTime(request) };
+                int statsBefore = Answerer.Stats?.Count ?? 0;
+                Job job = m_Job = new Job { Request = request, ThinkTime = ThinkTime(request), StatsBefore = statsBefore };
+                DevOverlay.SearchStarted();
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     try
@@ -824,6 +890,7 @@ namespace GwentAI.Practice
                 if (request.Expired || !m_Player.CurrentGameController.RequestManager.Requests.Contains(request))
                 {
                     m_Retries = 0;
+                    DevOverlay.SearchIdle();
                     return;
                 }
                 List<Move> moves = job.Moves;
@@ -848,12 +915,76 @@ namespace GwentAI.Practice
                 {
                     move.Apply(m_Player, request);
                 }
-                DecisionStat last = Answerer.Stats?.LastOrDefault();
+                List<DecisionStat> allStats = Answerer.Stats;
+                PublishOverlayStats(request, allStats, job.StatsBefore);
+                DecisionStat last = allStats?.LastOrDefault();
                 if (!m_ReportedStall && last != null && last.Stall != null)
                 {
                     m_ReportedStall = true;
                     s_Log($"Practice AI: {last.Unfinished}/{last.Iterations} simulations did not finish; first: {last.Stall}");
                 }
+            }
+
+            private static void PublishOverlayStats(ARequestAction request, List<DecisionStat> allStats, int statsBefore)
+            {
+                if (!DevOverlay.Enabled)
+                {
+                    return;
+                }
+                if (allStats == null || allStats.Count <= statsBefore)
+                {
+                    DevOverlay.SearchIdle();
+                    return;
+                }
+                double totalMs = 0;
+                DecisionStat primary = null;
+                bool isPlay = request is RequestPlayCardAction;
+                for (int i = statsBefore; i < allStats.Count; i++)
+                {
+                    DecisionStat stat = allStats[i];
+                    totalMs += stat.Ms;
+                    if (isPlay)
+                    {
+                        if (primary == null || (stat.Key != null && (stat.Key.StartsWith("card ", StringComparison.Ordinal) || stat.Key == "pass")))
+                        {
+                            if (primary == null || !(primary.Key != null && (primary.Key.StartsWith("card ", StringComparison.Ordinal) || primary.Key == "pass")))
+                            {
+                                primary = stat;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        primary = stat;
+                    }
+                }
+                if (primary == null)
+                {
+                    DevOverlay.SearchIdle();
+                    return;
+                }
+                double winProb = primary.BestVisits > 0 ? primary.BestMean : primary.Value;
+                string bestLabel = null, secondLabel = null;
+                double? bestQ = null, secondQ = null;
+                if (primary.RootVisits != null && primary.RootVisits.Count > 0)
+                {
+                    object[] first = primary.RootVisits[0];
+                    if (first != null && first.Length >= 3)
+                    {
+                        bestLabel = DevOverlay.FormatActionKey(first[0] as string);
+                        bestQ = Convert.ToDouble(first[2], System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    if (primary.RootVisits.Count > 1)
+                    {
+                        object[] second = primary.RootVisits[1];
+                        if (second != null && second.Length >= 3)
+                        {
+                            secondLabel = DevOverlay.FormatActionKey(second[0] as string);
+                            secondQ = Convert.ToDouble(second[2], System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                    }
+                }
+                DevOverlay.SearchFinished(totalMs, winProb, bestLabel, bestQ, secondLabel, secondQ);
             }
 
             // The first legal step at each point of the response, a play
@@ -872,7 +1003,7 @@ namespace GwentAI.Practice
                     GameAction step = legal.Find(action => action.Kind != OptionKind.Pass) ?? legal[0];
                     taken.Add(step.Key);
                     moves.Add(step.Move);
-                    if (step.Move.EndsResponse || !SimPlayer.IsMultiStep(request))
+                    if (step.Move.EndsResponse || !FairAgent.IsMultiStep(request))
                     {
                         return moves;
                     }
@@ -914,15 +1045,14 @@ namespace GwentAI.Practice
             private readonly Action<string> m_Log;
             // The arena match, or null for a Practice game.
             private readonly ArenaMatch.Game m_Arena;
-            // The casual match, or null.
+            // The local Casual or Ranked match, or null.
             private readonly CasualMatch.Game m_Casual;
-            // The game's rival (GWENT_AI_RIVALS=1), or null: the record is made after PracticeRivals.Begin.
-            private readonly PracticeRivals.Game m_Rival = PracticeRivals.Current;
+            private readonly RankedOpponent m_Ranked;
             private readonly DateTime m_Started = DateTime.UtcNow;
             // The tier and the deal of the game this record began with
             // (Tiers.RecordName, DealModes): taken when the game starts, so a
             // record closed at the next game's start keeps its own.
-            private readonly string m_Tier = Tiers.RecordName(s_Tier);
+            private readonly string m_Tier;
             private readonly string m_Deal = s_Dealt;
             private bool m_Ended;
             // The record's text as End wrote it, for Add; null before.
@@ -931,10 +1061,12 @@ namespace GwentAI.Practice
 
             public GameRecord(GameController game, EPlayerId human, LiveGame live, string directory, SearchSettings settings,
                               Dictionary<AIPlayer, Seat> seats, PracticeEmotes emotes, Profiles.Look look, Action<string> log, ArenaMatch.Game arena,
-                              CasualMatch.Game casual)
+                              CasualMatch.Game casual, RankedOpponent ranked)
             {
                 m_Arena = arena;
                 m_Casual = casual;
+                m_Ranked = ranked;
+                m_Tier = ranked?.Name ?? Tiers.RecordName(arena == null ? s_Tier : null);
                 m_Emotes = emotes;
                 m_Look = look;
                 m_Game = game;
@@ -1050,7 +1182,7 @@ namespace GwentAI.Practice
                 Dictionary<string, object> game = new Dictionary<string, object>
                 {
                     ["schema"] = Schema,
-                    ["kind"] = Casual.RecordKind(m_Arena != null, m_Casual != null),
+                    ["kind"] = Casual.RecordKind(m_Arena != null, m_Casual != null, ranked: m_Ranked != null),
                     ["file"] = m_Name + ".json",
                     ["started"] = m_Started.ToString("o"),
                     ["human"] = m_Human.ToString(),
@@ -1067,7 +1199,7 @@ namespace GwentAI.Practice
                     ["tier"] = m_Tier,
                     ["deal"] = m_Arena != null ? DealModes.ArenaDeal : m_Deal,
                     // No seat yet: the search's entry, unless Configure replaced the seat.
-                    ["agent"] = ai != null ? ai.Answerer.RecordAgent(search) : s_Options.SeatFactory == null ? search : null,
+                    ["agent"] = ai != null ? ai.Answerer.RecordAgent(search) : s_Options.SeatFactory == null || m_Ranked != null ? search : null,
                     ["ai_decisions"] = ai?.Answerer.Stats,
                     ["ai_fallbacks"] = ai?.Fallbacks,
                     ["answers"] = answers,
@@ -1079,18 +1211,16 @@ namespace GwentAI.Practice
                 {
                     game["opponent"] = m_Look.Record();
                 }
-                // With rivals on: the rival's id and the human's rating ("rival", "rating").
-                m_Rival?.Record(game);
                 // An arena match: the run before it and both drafts (both
                 // dealt decks are p1_deck and p2_deck).
                 if (m_Arena != null)
                 {
                     game["arena"] = m_Arena.Record();
                 }
-                // A casual match: its search time and the battle asset's own intro setting.
+                // A local multiplayer match's matchmaking and rank information.
                 else if (m_Casual != null)
                 {
-                    game["casual"] = m_Casual.Record();
+                    game[m_Ranked != null ? Casual.RankedKind : Casual.CasualKind] = m_Casual.Record();
                 }
                 return game;
             }
@@ -1098,49 +1228,28 @@ namespace GwentAI.Practice
             // The search's entry in the record ("agent").
             private Dictionary<string, object> SearchAgent(Assembly build)
             {
-                return new Dictionary<string, object>
+                WorkerSearch workers = m_Ranked != null ? s_RankedWorkers : m_Arena != null ? s_ArenaWorkers : s_Workers;
+                WorkerSearch activeWorkers = m_Arena != null ? s_ArenaWorkers : workers;
+                var agent = new Dictionary<string, object>
                 {
                     ["build"] = build.ManifestModule.ModuleVersionId.ToString(),
-                    ["spec"] = s_Options.Label,
+                    ["backend"] = "onnx",
+                    ["search_tier"] = activeWorkers?.SearchTierName ?? V2SearchTiers.Current.Name,
                     ["iterations"] = m_Settings.Iterations,
-                    ["time_budget_ms"] = m_Settings.TimeBudgetMs,
-                    ["extend"] = m_Settings.Extend,
-                    ["exploration"] = m_Settings.Exploration,
+                    ["worlds"] = activeWorkers?.SearchWorlds ?? V2SearchTiers.Current.Worlds,
+                    ["c_scale"] = activeWorkers?.SearchCScale ?? V2SearchTiers.Current.CScale,
                     ["group_plays"] = m_Settings.GroupPlays,
+                    ["neighbour_slots"] = m_Settings.NeighbourSlots,
                     ["no_early_pass"] = m_Settings.NoEarlyPass,
                     ["early_pass_hand"] = m_Settings.EarlyPassHand,
-                    ["early_pass_margin"] = m_Settings.EarlyPassMargin,
                     ["no_resign"] = m_Settings.NoResign,
-                    ["pass_to_win"] = m_Settings.PassToWin,
-                    ["economy_tie_break"] = m_Settings.EconomyTieBreak,
-                    ["two_round_horizon"] = m_Settings.TwoRoundHorizon,
-                    ["search_random"] = m_Settings.SearchRandom,
-                    ["tie_margin"] = m_Settings.TieMargin,
-                    ["rollout_aim"] = m_Settings.RolloutAim,
-                    ["opponent_exploration"] = m_Settings.OpponentExploration,
-                    ["keep_premium"] = m_Settings.KeepPremium,
-                    ["neighbour_slots"] = m_Settings.NeighbourSlots,
-                    ["prior_temperature"] = m_Settings.PriorTemperature,
-                    ["opponent_temperature"] = m_Settings.OpponentTemperature,
-                    ["opponent_policy"] = m_Settings.OpponentPolicy == null ? null : m_Settings.OpponentPolicy.Name,
-                    ["class_b_policy"] = m_Settings.ClassBPolicy == null ? null : m_Settings.ClassBPolicy.Name,
-                    ["c_puct"] = m_Settings.CPuct,
-                    ["dry_pass"] = m_Settings.DryPass,
-                    ["margin"] = m_Settings.Margin,
-                    ["threat_aware"] = m_Settings.ThreatAware,
-                    ["policy_prior"] = m_Settings.Prior == null ? null : m_Settings.Prior.Name,
-                    ["opponent_prior"] = m_Settings.OpponentPrior == null ? null : m_Settings.OpponentPrior.Name,
-                    ["deck_state"] = s_Belief.KeepDeckState,
-                    ["posterior_decks"] = s_Belief.PosteriorDecks,
-                    ["shuffle_opponent_deck"] = s_Belief.ShuffleOpponentDeck,
-                    ["clone_exact"] = m_Settings.CloneExact,
-                    ["policy_pull"] = m_Settings.PolicyPull,
-                    ["root_sample"] = m_Settings.RootSample,
-                    ["early_stop"] = m_Settings.EarlyStop,
-                    ["early_stop_shadow"] = m_Settings.EarlyStopShadow,
-                    ["opponent_style"] = (s_Belief.OpponentStyle ? 1 : 0) | (m_Settings.OpponentStyle ? 2 : 0) | (m_Settings.OpponentAnswers ? 4 : 0) | (m_Settings.SelfPlayStyle ? 8 : 0),
-                    ["workers"] = s_Workers == null ? 0 : s_Workers.Count,
+                    ["workers"] = workers?.Count ?? 0,
                 };
+                if (m_Ranked != null)
+                {
+                    agent["mulligan_scale"] = m_Settings.MulliganScale;
+                }
+                return agent;
             }
 
             // One line per game for quick statistics.

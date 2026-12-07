@@ -1,33 +1,29 @@
-"""Paths to the player's client and to this build, and the card-table constants read from the client."""
+"""Shared client paths and card-pool parsing for the local scripts."""
 
 import os
 from pathlib import Path
 import re
-import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-# The client directory (engine assemblies and assets the host loads); GWENT_CLIENT names another.
-CLIENT = Path(os.environ.get('GWENT_CLIENT', ROOT.parent / 'client'))
-DEFINITIONS = CLIENT / "Gwent_Data" / "StreamingAssets" / "data_definitions"
-FACTIONS = {
-    2: "Monsters",
-    4: "Nilfgaard",
-    8: "NorthernRealms",
-    16: "Scoiatael",
-    32: "Skellige",
-}
-NEUTRAL = 1
-BASE_SET = 1
-LEADER, BRONZE, SILVER, GOLD = 1, 2, 4, 8
+CLIENT = Path(os.environ.get('GWENT_CLIENT', ROOT.parent / 'client')).resolve()
+DEFINITIONS = CLIENT / 'Gwent_Data' / 'StreamingAssets' / 'data_definitions'
+HOST_CORE = Path(os.environ.get('GWENT_HOST_CORE', ROOT / 'dist' / 'host-core' / 'GwentHost.Core.dll'))
 
+# From Templates.xml: collectible cards and leaders in the base set.
+BASE_SET = 1
+BRONZE = 1
 TEMPLATE = re.compile(
-    r'<Template Type="CardTemplate" Id="(\d+)" DebugName="([^"]*)" Availability="(\d+)">.*?'
-    r"<FactionId>(\d+)</FactionId><Tier>(\d+)</Tier>"
+    r'<Template\s+Id="(\d+)"[^>]*?DebugName="([^"]*)"[^>]*?Availability="(\d+)"[^>]*?FactionId="(\d+)"[^>]*?Tier="(\d+)"'
 )
-# The stock AI personality a seat uses with a deck of each faction: the
-# Practice opponents' (Nilfgaard and Scoia'tael have two each; these are
-# the ones the deck roster uses).
+FACTIONS = {
+    1: 'Neutral',
+    2: 'Monsters',
+    4: 'Nilfgaard',
+    8: 'NorthernRealms',
+    16: 'Scoiatael',
+    32: 'Skellige',
+}
 STOCK_PERSONALITY = {
     'Monsters': 'p_Monsters_Practice_Easy',
     'Nilfgaard': 'p_Nilfgaard_Practice',
@@ -35,19 +31,6 @@ STOCK_PERSONALITY = {
     'Scoiatael': "p_Scoia'tael_Practice_Easy",
     'Skellige': 'p_Skellige_Practice',
 }
-# Mono's JIT flags for the host (see GwentHost/Program.cs for -float32);
-# GWENT_MONO_FLAGS replaces them.
-MONO_FLAGS = os.environ.get('GWENT_MONO_FLAGS', '-O=-float32').split()
-# GWENT_HOST: another host build.
-HOST = Path(os.environ.get('GWENT_HOST', ROOT / 'dist' / 'host' / 'GwentHost.exe'))
-# The host on .NET (GwentHost.Core); GWENT_HOST_CORE: another build.
-HOST_CORE = Path(os.environ.get('GWENT_HOST_CORE', ROOT / 'dist' / 'host-core' / 'GwentHost.Core.dll'))
-LOADER = ROOT / '.local' / 'melonloader' / 'MelonLoader'
-MACOS = sys.platform == 'darwin'
-# The host needs x86 floating point (GwentHost/Program.cs): on macOS, the
-# x86_64 Mono that scripts/setup.sh builds, under Rosetta 2. Native arm64
-# Mono rounds every float to single precision and plays different games.
-MONO = str(ROOT / '.local' / 'mono-x86_64' / 'bin' / 'mono') if MACOS else 'mono'
 
 
 def card_pool():
@@ -65,12 +48,6 @@ def card_pool():
     }
 
 
-
-def host_command(host=HOST, runtime='mono'):
-    """The command line that runs a GwentHost build (GwentHost.Core on
-    coreclr), before its own arguments."""
-    if runtime == 'coreclr':
-        return ['dotnet', str(host), '--client', str(CLIENT), '--loader', str(LOADER)]
-    if MACOS and not Path(MONO).is_file():
-        raise SystemExit(f'{MONO} missing; run scripts/setup.sh')
-    return [MONO, *MONO_FLAGS, str(host), '--client', str(CLIENT), '--loader', str(LOADER)]
+def host_command(host=HOST_CORE):
+    """The command line that runs the .NET 10 headless host, before its own arguments."""
+    return ['dotnet', str(host), '--client', str(CLIENT)]

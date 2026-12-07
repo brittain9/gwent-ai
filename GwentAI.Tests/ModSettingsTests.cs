@@ -12,30 +12,28 @@ namespace GwentAI.Tests
     // format, the allowed values, the next-game and restart changes, and the registered form kept and put back.
     public class ModSettingsTests
     {
-        // the settings file writer's agent line, which the page keeps as it is (it owns no agent variable).
-        private const string AgentLine = "export GWENT_AI_AGENT='Z:\\Games\\Example\\it'\"'\"'s here\\.runtime\\playtest\\ismcts-1000-rh7-pisp5b-ps6.7-cx-odr\\agent.json'";
+        private const string AgentLine = "export GWENT_AI_AGENT='Z:\\Games\\Example\\it'\"'\"'s here\\.runtime\\playtest\\custom\\agent.json'";
 
         // A registered settings file with an extra variable the page does not own.
         private const string Registered =
             "# GwentAI settings (2026-10-19T16:55:24Z); source it or run scripts/run-local.sh\n" +
-            "# challenger: ismcts:1000:rh7:pisp5b:ps6.7:cx:odr\n" +
+            "# challenger: custom\n" +
             AgentLine + "\n" +
             "export GWENT_AI_EMOTES=1\n" +
             "export GWENT_AI_EMOTE_RATE=chatty\n" +
             "export GWENT_AI_ARENA=1\n" +
             "export GWENT_AI_ARENA_DRAFT=scored\n" +
             "export GWENT_AI_PROFILES=1\n" +
-            "export GWENT_PRACTICE_NATIVE_WORKERS=1\n" +
-            "export GWENT_AI_ITERATIONS=50000\n";
+            "export GWENT_CUSTOM_FLAG=1\n";
 
         private static readonly DateTime Stamp = new DateTime(2026, 10, 31, 23, 0, 0, DateTimeKind.Utc);
 
-        // The client's start values: the file above, run-local.sh's defaults for the rest.
         private static Dictionary<string, string> Started()
         {
             return new Dictionary<string, string>
             {
-                ["GWENT_AI_THINK_MS"] = "20000",
+                ["GWENT_V2_DEFAULT_BUDGET"] = "512",
+                ["GWENT_V2_BUDGET"] = "512",
                 ["GWENT_AI_EMOTES"] = "1",
                 ["GWENT_AI_EMOTE_RATE"] = "chatty",
                 ["GWENT_AI_ARENA"] = "1",
@@ -50,22 +48,48 @@ namespace GwentAI.Tests
         }
 
         [Fact]
-        public void A_file_settings_file_wrote_reads_as_its_values()
+        public void Deck_and_difficulty_apply_to_the_next_game_and_persist()
+        {
+            SettingsModel model = Model();
+            Assert.True(model.Set(ModSettings.OpponentDeck, DealModes.MirrorDeal).Live);
+            Assert.True(model.Set(ModSettings.Difficulty, Tiers.Easy.Name).Live);
+            Assert.Equal(DealMode.Mirror, DealModes.Parse(model.Current(ModSettings.OpponentDeck)));
+            Assert.Same(Tiers.Easy, Tiers.Parse(model.Current(ModSettings.Difficulty)));
+
+            SettingsModel restarted = Model(model.Playtest.Render(Stamp));
+            Assert.Equal(DealModes.MirrorDeal, restarted.Saved(ModSettings.OpponentDeck));
+            Assert.Equal("easy", restarted.Saved(ModSettings.Difficulty));
+            Assert.True(restarted.Set(ModSettings.Difficulty, Tiers.Hard.Name).Live);
+            Assert.Same(Tiers.Hard, Tiers.Parse(restarted.Current(ModSettings.Difficulty)));
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("export GWENT_AI_TIER=''\n")]
+        public void Difficulty_lists_three_choices_and_shows_hard_without_a_saved_tier(string text)
+        {
+            SettingsModel model = Model(Registered + text);
+            Setting difficulty = ModSettings.Difficulty;
+            string saved = model.Saved(difficulty);
+
+            Assert.Equal(new[] { "Easy", "Medium", "Hard" }, difficulty.SwitcherChoices(saved).Select(choice => choice.Value));
+            Assert.Equal("hard", difficulty.SwitcherValue(saved));
+            Assert.NotNull(model.Set(difficulty, "").Refusal);
+        }
+
+        [Fact]
+        public void A_settings_file_reads_as_its_values()
         {
             PlaytestFile file = PlaytestFile.Parse(Registered);
 
             Assert.False(file.WrittenByPage);
-            Assert.Equal("ismcts:1000:rh7:pisp5b:ps6.7:cx:odr", file.Challenger);
+            Assert.Equal("custom", file.Challenger);
             Assert.Equal("chatty", file.Get("GWENT_AI_EMOTE_RATE"));
             Assert.Contains("\n" + AgentLine + "\n", file.Render(Stamp));
-            Assert.Null(file.Get("GWENT_AI_THINK_MS"));
-            // Shown by the page, never written by it.
-            Assert.Equal("1", file.Get(ModSettings.NativeWorkersVariable));
+            Assert.Null(file.Get("GWENT_V2_BUDGET"));
+            Assert.Equal("1", file.Get("GWENT_CUSTOM_FLAG"));
         }
 
-        // The page's file is the golden file the Python tests read through playtest.read_env,
-        // windows_session.playtest_env and bash: same order, same quoting as write_env, the lines it does not own
-        // (the agent, native workers, another variable) kept where they were.
         [Fact]
         public void The_page_writes_the_golden_file()
         {
@@ -73,7 +97,7 @@ namespace GwentAI.Tests
 
             foreach ((Setting setting, string value) in new[]
             {
-                (ModSettings.ThinkTime, "15000"), (ModSettings.EmotesOn, "0"), (ModSettings.ArenaOn, "0"),
+                (ModSettings.SearchBudget, "1024"), (ModSettings.EmotesOn, "0"), (ModSettings.ArenaOn, "0"),
             })
             {
                 Assert.Null(model.Set(setting, value).Refusal);
@@ -87,18 +111,18 @@ namespace GwentAI.Tests
         public void A_page_file_reads_back_as_written()
         {
             SettingsModel model = Model();
-            model.Set(ModSettings.ThinkTime, "13000");
+            model.Set(ModSettings.SearchBudget, "2048");
             string text = model.Playtest.Render(Stamp);
 
             PlaytestFile again = PlaytestFile.Parse(text);
 
             Assert.True(again.WrittenByPage);
-            Assert.Equal("ismcts:1000:rh7:pisp5b:ps6.7:cx:odr", again.Challenger);
+            Assert.Equal("custom", again.Challenger);
             Assert.Contains("\n" + AgentLine + "\n", text);
-            Assert.Equal("13000", again.Get("GWENT_AI_THINK_MS"));
+            Assert.Equal("2048", again.Get("GWENT_V2_BUDGET"));
             Assert.Equal(text, again.Render(Stamp));
             Assert.DoesNotContain("\r", text);
-            Assert.Contains("export GWENT_AI_ITERATIONS=50000\n", text);
+            Assert.Contains("export GWENT_CUSTOM_FLAG=1\n", text);
         }
 
         [Theory]
@@ -125,35 +149,6 @@ namespace GwentAI.Tests
         public void Lines_split_as_shlex_split_splits_them(string line, string words)
         {
             Assert.Equal(words.Length == 0 ? new List<string>() : words.Split('|').ToList(), PlaytestFile.Words(line));
-        }
-
-        [Theory]
-        [InlineData("1000", true)]
-        [InlineData("20000", true)]
-        [InlineData("999", false)]
-        [InlineData("20001", false)]
-        [InlineData("30000", false)]
-        [InlineData("020000", false)]
-        [InlineData("+5000", false)]
-        [InlineData("5 s", false)]
-        [InlineData(null, false)]
-        public void The_clock_takes_whole_milliseconds_in_its_range(string value, bool allowed)
-        {
-            Assert.Equal(allowed, ModSettings.ThinkTime.Refusal(value) == null);
-        }
-
-        [Theory]
-        [InlineData(13333, 1, 14000)]
-        [InlineData(13333, -1, 13000)]
-        [InlineData(14000, 1, 15000)]
-        [InlineData(14000, -1, 13000)]
-        [InlineData(1000, -1, 1000)]
-        [InlineData(20000, 1, 20000)]
-        [InlineData(19500, 1, 20000)]
-        [InlineData(30000, -1, 20000)]
-        public void The_clock_steps_on_its_grid_inside_its_range(int ms, int direction, int next)
-        {
-            Assert.Equal(next, ModSettings.ThinkTime.StepFrom(ms, direction));
         }
 
         // What the page shows as selected is what the mod's reader makes of the value.
@@ -250,42 +245,38 @@ namespace GwentAI.Tests
             SettingsModel model = Model();
             string before = model.Playtest.Render(Stamp);
 
-            Assert.NotNull(model.Set(ModSettings.ThinkTime, "30000").Refusal);
+            Assert.NotNull(model.Set(ModSettings.SearchBudget, "9999").Refusal);
             Assert.NotNull(model.Set(ModSettings.EmoteRate, "loud").Refusal);
             Assert.NotNull(model.Set(ModSettings.ArenaOn, "yes").Refusal);
 
             Assert.Equal(before, model.Playtest.Render(Stamp));
-            Assert.Equal("20000", model.Current(ModSettings.ThinkTime));
+            Assert.Equal("512", model.Current(ModSettings.SearchBudget));
             Assert.Empty(model.PendingRestart);
         }
 
         [Fact]
         public void The_page_writes_only_its_own_variables()
         {
-            Assert.Throws<ArgumentException>(() => PlaytestFile.Parse(Registered).Set("GWENT_AI_ITERATIONS", "1"));
+            Assert.Throws<ArgumentException>(() => PlaytestFile.Parse(Registered).Set("GWENT_CUSTOM_FLAG", "0"));
             Assert.Throws<ArgumentException>(() => PlaytestFile.Parse(Registered).Set("GWENT_AI_AGENT", "x"));
-            Assert.Throws<ArgumentException>(() => PlaytestFile.Parse(Registered).Set(ModSettings.NativeWorkersVariable, "0"));
-            Assert.DoesNotContain(ModSettings.All, setting => setting.Variable == ModSettings.NativeWorkersVariable);
         }
 
-        // A value new to the file goes where write_env puts it: after the agent line, among the page's lines in
-        // write_env's order, before lines the settings file writer does not write.
         [Theory]
-        [InlineData("# challenger: s\n" + AgentLine + "\n", "AGENT THINK RATE ARENA")]
-        [InlineData(null, "THINK RATE ARENA")]
-        [InlineData("export GWENT_AI_EMOTES=1\nexport GWENT_AI_ITERATIONS=9\n", "THINK EMOTES RATE ARENA ITERATIONS")]
-        [InlineData("# my note\nexport GWENT_AI_PROFILES=1\n", "THINK RATE ARENA PROFILES")]
+        [InlineData("# challenger: s\n" + AgentLine + "\n", "GWENT_AI_AGENT GWENT_V2_BUDGET GWENT_AI_EMOTE_RATE GWENT_AI_ARENA")]
+        [InlineData(null, "GWENT_V2_BUDGET GWENT_AI_EMOTE_RATE GWENT_AI_ARENA")]
+        [InlineData("export GWENT_AI_EMOTES=1\nexport GWENT_CUSTOM_FLAG=9\n", "GWENT_V2_BUDGET GWENT_AI_EMOTES GWENT_AI_EMOTE_RATE GWENT_AI_ARENA GWENT_CUSTOM_FLAG")]
+        [InlineData("# my note\nexport GWENT_AI_PROFILES=1\n", "GWENT_V2_BUDGET GWENT_AI_EMOTE_RATE GWENT_AI_ARENA GWENT_AI_PROFILES")]
         public void A_new_value_goes_where_write_env_puts_it(string text, string order)
         {
             PlaytestFile file = PlaytestFile.Parse(text);
             file.Set(ModSettings.ArenaOn.Variable, "0");
             file.Set(ModSettings.EmoteRate.Variable, "quiet");
-            file.Set(ModSettings.ThinkTime.Variable, "9000");
+            file.Set(ModSettings.SearchBudget.Variable, "1024");
 
             string rendered = file.Render(Stamp);
 
             string[] names = rendered.Split('\n').Where(line => line.StartsWith("export ")).Select(line => line.Substring(7).Split('=')[0]).ToArray();
-            Assert.Equal(order.Split(' ').Select(name => "GWENT_AI_" + (name == "RATE" ? "EMOTE_RATE" : name == "THINK" ? "THINK_MS" : name)).ToArray(), names);
+            Assert.Equal(order.Split(' '), names);
             if (text != null && text.StartsWith("# my note"))
             {
                 Assert.Contains("\n# my note\n", rendered);
@@ -296,18 +287,17 @@ namespace GwentAI.Tests
         public void Reset_puts_the_registered_next_game_values_in_force_and_clears_the_restart_queue()
         {
             SettingsModel model = Model();
-            model.Set(ModSettings.ThinkTime, "5000");
+            model.Set(ModSettings.SearchBudget, "4096");
             model.Set(ModSettings.EmoteRate, "quiet");
             model.Set(ModSettings.ProfilesOn, "1");
             model.Set(ModSettings.ArenaOn, "0");
 
             List<SettingChange> live = model.Reset(PlaytestFile.Parse(Registered));
 
-            // Not set by the form: the default (run-local.sh's 20000). Profiles were already on.
-            Assert.Equal(new[] { ("GWENT_AI_THINK_MS", "20000"), ("GWENT_AI_EMOTE_RATE", "chatty") },
+            Assert.Equal(new[] { ("GWENT_V2_BUDGET", "512"), ("GWENT_AI_EMOTE_RATE", "chatty") },
                          live.Select(change => (change.Setting.Variable, change.Value)).ToArray());
             Assert.All(live, change => Assert.True(change.Live));
-            Assert.Equal("20000", model.Current(ModSettings.ThinkTime));
+            Assert.Equal("512", model.Current(ModSettings.SearchBudget));
             Assert.Empty(model.PendingRestart);
         }
 
@@ -376,7 +366,7 @@ namespace GwentAI.Tests
             {
                 Write(Registered);
 
-                m_Store.Save(Changed(ModSettings.ThinkTime, "15000"), Stamp);
+                m_Store.Save(Changed(ModSettings.SearchBudget, "1024"), Stamp);
 
                 byte[] bytes = File.ReadAllBytes(m_Store.Path);
                 Assert.NotEqual(0xEF, bytes[0]);
@@ -426,7 +416,7 @@ namespace GwentAI.Tests
                 SettingsModel model = new SettingsModel(Started(), m_Store.Load());
                 string unsaved;
                 model.Click(m_Store, ModSettings.EmotesOn, "0", Stamp, out unsaved);
-                string on = Registered.Replace("chatty", "quiet").Replace("pisp5b:ps6.7", "pixi0:ps1");
+                string on = Registered.Replace("chatty", "quiet").Replace("custom", "next-custom");
                 Write(on);
                 File.Delete(m_Store.RegisteredPath);
 
@@ -436,7 +426,7 @@ namespace GwentAI.Tests
                 Assert.True(change.Live);
                 PlaytestFile saved = m_Store.Load();
                 Assert.Equal("quiet", saved.Get("GWENT_AI_EMOTE_RATE"));
-                Assert.Equal("ismcts:1000:rh7:pixi0:ps1:cx:odr", saved.Challenger);
+                Assert.Equal("next-custom", saved.Challenger);
                 Assert.Equal("1", saved.Get("GWENT_AI_EMOTES"));
                 Assert.Equal("0", saved.Get("GWENT_AI_PROFILES"));
                 Assert.Equal(on, File.ReadAllText(m_Store.RegisteredPath));
@@ -449,7 +439,7 @@ namespace GwentAI.Tests
                 SettingsModel model = new SettingsModel(Started(), m_Store.Load());
                 string unsaved;
 
-                Assert.NotNull(model.Click(m_Store, ModSettings.ThinkTime, "25000", Stamp, out unsaved).Refusal);
+                Assert.NotNull(model.Click(m_Store, ModSettings.SearchBudget, "9999", Stamp, out unsaved).Refusal);
 
                 Assert.Equal(Registered, File.ReadAllText(m_Store.Path));
                 Assert.False(File.Exists(m_Store.RegisteredPath));

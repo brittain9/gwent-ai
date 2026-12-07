@@ -272,13 +272,5 @@ namespace GwentAI.Tests
             Assert.True(PassRules.Forbidden(eight, HandRule(cardLead: 0), atRoot: true));
             Assert.Throws<InvalidCastException>(() => PassRules.Forbidden(eight, HandRule(cardLead: 1), atRoot: true));
         }
-
-        [Fact]
-        public void TheNativeSearchRefusesTheFlag()
-        {
-            Assert.Null(NativeRefusal.CardLead(0));
-            Assert.Contains(":rl", NativeRefusal.CardLead(1));
-            Assert.Contains(":rl", NativeRefusal.CardLead(2));
-        }
     }
 }

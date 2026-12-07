@@ -1,44 +1,46 @@
 # Windows
 
-Tested on Windows 11 (x86-64) for release 0.2.0. The game is a Windows
-program, so Windows needs no Wine and no sandbox, and it plays the same AI
-with the same search workers as Linux and macOS.
+The 2018 Gwent client is a native Windows program, so Windows needs no Wine
+and no container. Earlier releases were tested on Windows 11 (x86-64); the
+complete `1.0.0` release has not yet been verified end-to-end on Windows.
 
-## What you need
+## Prerequisites
 
-- The [client](client.md), extracted to a folder named `client`.
-- Python 3.10 to 3.14 (64-bit), and the .NET 10 runtime for the AI's search workers.
-  In PowerShell:
+- Your own [Gwent 0.9.24.3.432 client](client.md), extracted to a folder named `client`.
+- **64-bit Python 3.10 to 3.14** and the **.NET 10 runtime**:
 
-  ```powershell
-  winget install Python.Python.3.12
-  winget install Microsoft.DotNet.Runtime.10
-  ```
+```powershell
+winget install Python.Python.3.12
+winget install Microsoft.DotNet.Runtime.10
+```
 
-  Open a new window afterwards so `python` and `dotnet` are found.
+Open a new PowerShell window afterwards so `python` and `dotnet` are on `PATH`.
 
 ## Install
 
 1. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-   and extract it next to the `client` folder:
+   (`gwent-ai-v1.0.0.zip`) and extract it beside `client`:
 
-   ```text
-   Games\Gwent\
-   ├── client\     Gwent.exe, Gwent_Data\, ...
-   └── gwent-ai\   this project
-   ```
+```text
+Games\Gwent\
+├── client\     Gwent.exe, Gwent_Data\, ...
+└── gwent-ai\   this project
+```
 
-2. Open PowerShell or cmd.exe in `gwent-ai` and run, once:
+2. Open PowerShell or `cmd.exe` in `gwent-ai` and run setup once:
 
-   ```powershell
-   scripts\setup.cmd
-   ```
+```powershell
+scripts\setup.cmd
+```
 
-   If your client is somewhere else: `scripts\setup.cmd --client D:\path\to\client`.
-   Setup needs no administrator rights. It downloads what it needs, checks
-   each file's SHA-256, reads the card data from your client and installs the
-   AI into it. It prints `card table: sha256 db0dbb0424c3e29b`; the same value
-   means your client matches the one the AI was measured with.
+If your client is elsewhere, pass `--client D:\path\to\client`. Setup needs no
+administrator rights: it fetches pinned dependencies (MelonLoader 0.5.7,
+nginx, and the `.NET 10` search worker's NuGet packages including ONNX
+Runtime), verifies every SHA-256 hash, generates card data from your client,
+and installs the mod and deck roster.
+
+Setup prints `card table: sha256 db0dbb0424c3e29b`; a matching hash confirms
+your client matches the one this release was tested with.
 
 ## Play
 
@@ -46,65 +48,42 @@ with the same search workers as Linux and macOS.
 scripts\run-local.cmd
 ```
 
-The game starts and signs you in to a server on your own PC. Choose
-**Single-player**, then **Practice**. Close the game to end the session; the
-server and the AI's helper processes stop with it.
+The game starts and signs in to a local server on `127.0.0.1`. Choose
+**Single-player → Practice** (or **Arena**). Close the game to end the
+session; the local server and search worker stop automatically.
 
-The AI thinks for about 10 seconds on a clear move and up to 30 on a hard
-one. It uses the time, not a fixed amount of search, so a faster processor
-with more cores lets it look further ahead in the same time.
+- The download starts on the **Fast (512 simulations)** search budget so CPU
+  turns stay responsive. Press **F9 between games** (or open **Settings →
+  Mod**) to raise the budget, change opponent deck filters, or enable Coach,
+  opponent profiles, or Arena drafters. See [Playing and features](playing.md).
+- Common flags: `--windowed` (1280×720 window), `--username NAME` (switch
+  local profile), `--stock-ai` (built-in AI), `--smoke` (verify local server
+  and neural search worker without starting the game). See
+  [Options](options.md).
 
-Options: `--windowed`, `--workers N` (helper processes; `0` searches inside
-the game, which is weaker), `--stock-ai` (the game's own AI). See
-[options.md](options.md). `scripts\run-local.cmd --smoke` checks the server
-and a search worker without starting the game.
+## What setup touches on your PC
 
-## Settings and new features
+Nothing outside two folders, with no administrator rights:
 
-Emotes and Arena are on by default. Press **F9 between games** to change
-available settings. New optional features include difficulty levels,
-mirror decks, coach hints, opponent profiles, personalities, recurring
-rivals, local Casual games and good-game exchanges.
+- **`gwent-ai\`:** pinned downloads in `.local\`, a Python `.venv\` for the
+  local server, and runtime data, logs, and this install's private TLS
+  certificate in `.runtime\`.
+- **`client\`:** MelonLoader, the restoration mod and `GwentAI.dll` in
+  `Mods\`, the `GwentSessionNet` plugin in `Plugins\`, locally generated card
+  data in `UserData\`, and two server-endpoint settings files in
+  `Gwent_Data\StreamingAssets\Settings\` (originals are backed up).
 
-Arena still drafts randomly by default. Select **Scored** or **Learned**
-on the settings page for a rated drafter. The end-of-run rewards screen
-remains incomplete; restart the client for the next ticket.
+While the game runs, `GwentSessionNet` routes GOG hostnames to `127.0.0.1`
+inside the game process and trusts only this install's certificate. Setup does
+not edit `hosts`, DNS, firewall rules, Windows services, or Windows' trusted
+certificate store.
 
-See [Playing and features](playing.md) for enable commands and limits,
-and [Options](options.md) for defaults. The new features have not all been
-checked on macOS or Windows.
+If Windows Firewall asks whether `Gwent.exe` may use public or private
+networks, choose **Cancel**—the game only talks to `127.0.0.1`.
 
-## What it changes on your PC
-
-Nothing outside two folders, and no administrator rights:
-
-- **The `gwent-ai` folder:** the downloads (MelonLoader 0.5.7, nginx from
-  nginx.org, the search workers' libraries from nuget.org, each checked by
-  SHA-256), a Python environment for the server, and the server's data, logs
-  and this install's certificate in `.runtime`.
-- **The `client` folder:** MelonLoader, the restoration mod and the AI in
-  `Mods\`, the `GwentSessionNet` plugin in `Plugins\`, the AI's card data in
-  `UserData\`, and two settings files in `Gwent_Data\StreamingAssets\Settings\`
-  (setup keeps copies of the originals).
-
-The game expects GOG's servers, which are gone. Setup makes a certificate for
-the local server on your PC, with its own private key that never leaves the
-`gwent-ai` folder. While the game runs, the `GwentSessionNet` plugin sends
-the game's GOG connections to the server on 127.0.0.1 and lets the game
-accept that one certificate, inside the game only. Setup does not edit the
-hosts file, change DNS, network or firewall settings, install a Windows
-service, or add anything to Windows' trusted certificates.
-
-The first time the game starts, Windows Firewall may ask whether Gwent.exe
-may use public and private networks. Choose **Cancel**: the game only talks
-to the server on your own PC.
-
-If the game still cannot sign in, a fallback is
-`scripts\setup.cmd --trust-cert`: it adds this install's certificate to your
-Windows user's trusted certificates (Windows asks you to confirm). It is
-valid only for the game's GOG server names, it cannot vouch for any other
-certificate, and its key stays on your PC.
-`scripts\setup.cmd --untrust-cert` removes it.
+If the game cannot sign in, `scripts\setup.cmd --trust-cert` is an optional
+fallback that adds this install's end-entity certificate to your user Root
+store (`--untrust-cert` removes it).
 
 ## Uninstall
 
@@ -112,21 +91,16 @@ certificate, and its key stays on your PC.
 scripts\setup.cmd --uninstall
 ```
 
-removes what setup added to the client (MelonLoader too, unless the client
-had it before), puts back the client's own settings files, and removes the
-trusted certificate if you added one. Then delete the `gwent-ai` folder.
+Removes everything setup added to `client\`, restores backed-up client
+settings, and removes any trusted certificate. Then delete `gwent-ai\`.
 
-## If something goes wrong
+## Troubleshooting
 
-- **Setup says .NET 10 is missing:** run the `winget` line above, then open
-  a new window.
-- **"Failed building wheel for lz4":** your Python has no prebuilt lz4
-  wheel. Install Python 3.12 with the `winget` line above, open a new
-  window and run setup again.
-- **"Ports in use":** another program holds a port the server needs. GOG
-  Galaxy holds 9977, so quit it; a local web server or VPN client may hold
-  443.
-- **The game cannot sign in:** see the fallback above.
-- **The AI does not move, or the stock AI plays:** `client\MelonLoader\Latest.log`
-  shows whether `GwentAI` and `GwentSessionNet` loaded.
-- **Session logs** are in `gwent-ai\.runtime\logs`. Include them in an issue.
+- **.NET 10 missing:** run `winget install Microsoft.DotNet.Runtime.10`, open
+  a new terminal, and run `scripts\setup.cmd` again.
+- **Failed building wheel for `lz4`:** use 64-bit Python 3.10–3.14
+  (`winget install Python.Python.3.12`), open a new terminal, and rerun setup.
+- **Ports in use:** GOG Galaxy uses `9977` (quit it); a local web server or
+  VPN client may hold `443`.
+- **Logs:** `gwent-ai\.runtime\logs\` (including `search-worker.log`) and
+  `client\MelonLoader\Latest.log`.

@@ -82,12 +82,12 @@ namespace GwentAI.Tests
 
         private static readonly TierBudget Practice = new TierBudget { ThinkMs = 20000, Iterations = 50000, Extend = 1.5, RootSample = 0 };
 
-        // Beside an Easy or Normal opponent the coach keeps the budget before
+        // Beside an Easy or Medium opponent the coach keeps the budget before
         // the tier (the clock unscaled, Practice's cap), never their draw
         // from the prior: a weak tier never makes a weak teacher.
         [Theory]
         [InlineData("easy")]
-        [InlineData("normal")]
+        [InlineData("medium")]
         public void BesideATierBelowFullStrengthTheCoachKeepsTheUntieredBudget(string name)
         {
             Tier tier = Tiers.Parse(name);
@@ -102,13 +102,12 @@ namespace GwentAI.Tests
             Assert.Equal(0, coach.RootSample);
         }
 
-        // At full strength (no tier, Hard, Impossible) the coach's budget is
+        // At full strength (no tier or Hard) the coach's budget is
         // the AI's own, so it is never above it; a root sample is never the
         // coach's (its hint is the search's choice).
         [Theory]
         [InlineData(null)]
         [InlineData("hard")]
-        [InlineData("impossible")]
         public void AtFullStrengthTheCoachKeepsTheAisBudgetWithoutTheRootSample(string name)
         {
             Tier tier = Tiers.Parse(name);

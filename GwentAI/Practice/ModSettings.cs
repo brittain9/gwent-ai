@@ -100,6 +100,56 @@ namespace GwentAI.Practice
             return IsClock ? -1 : Array.IndexOf(Choices, Reads(value));
         }
 
+        public string SwitcherValue(string saved)
+        {
+            if (!IsClock)
+            {
+                return Reads(saved);
+            }
+            int ms;
+            return int.TryParse(saved, NumberStyles.None, CultureInfo.InvariantCulture, out ms) && ms > 0
+                ? ms.ToString(CultureInfo.InvariantCulture) : Default;
+        }
+
+        // Ordered choices for the client's left/right switcher. Keep the exact saved value visible even
+        // when a launcher supplied an off-grid clock, a custom drafter, or a custom coach delay.
+        public List<KeyValuePair<string, string>> SwitcherChoices(string saved)
+        {
+            List<KeyValuePair<string, string>> choices = new List<KeyValuePair<string, string>>();
+            if (IsClock)
+            {
+                int current = int.Parse(SwitcherValue(saved), CultureInfo.InvariantCulture);
+                for (int ms = Min; ms <= Max; ms += Step)
+                {
+                    choices.Add(ClockChoice(ms));
+                }
+                if (current < Min || current > Max || (current - Min) % Step != 0)
+                {
+                    int index = current < Min ? 0 : current > Max ? choices.Count : (current - Min) / Step + 1;
+                    choices.Insert(index, ClockChoice(current));
+                }
+                return choices;
+            }
+
+            for (int i = 0; i < Choices.Length; i++)
+            {
+                choices.Add(new KeyValuePair<string, string>(Choices[i], ChoiceLabels[i]));
+            }
+            string currentChoice = SwitcherValue(saved);
+            if (!Choices.Contains(currentChoice))
+            {
+                string label = this == ModSettings.CoachHint ? currentChoice + " s" : currentChoice;
+                choices.Add(new KeyValuePair<string, string>(currentChoice, label));
+            }
+            return choices;
+        }
+
+        private static KeyValuePair<string, string> ClockChoice(int ms)
+        {
+            return new KeyValuePair<string, string>(ms.ToString(CultureInfo.InvariantCulture),
+                (ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + " s");
+        }
+
         // The clock one step up (+1) or down (-1) from ms, on the step's grid and inside [Min, Max].
         public int StepFrom(int ms, int direction)
         {
@@ -114,14 +164,23 @@ namespace GwentAI.Practice
         // The playtest file, as the session names it to the client: run-local.sh for the plain Practice session
         // (a Unix path, opened through Wine's Z: drive), windows_session.py on Windows. Without it, no page.
         public const string FileVariable = "GWENT_PLAYTEST_FILE";
-        // The key that opens and closes the page (a UnityEngine.KeyCode name; "off": no page).
+        // Preserve the old "off" opt-out. The native tab has no dedicated key binding.
         public const string KeyVariable = "GWENT_AI_SETTINGS_KEY";
-        public const string DefaultKey = "F9";
 
-        // The think clock per decision (PracticeAI.ThinkMs, run-local.sh's default 20000). Settled decisions stop
-        // from half of it and open ones run on to 1.5 times it (DefaultPlay.ThinkExtend), so the 20 s ceiling
-        // keeps hard plays to 30 s: the pace the project aims at, under 10 s for most plays and about 30 s at most.
-        public static readonly Setting ThinkTime = Setting.Clock("GWENT_AI_THINK_MS", "Think time", "20000", 1000, 20000, 1000);
+        public static string EnabledPlaytestFile => Environment.GetEnvironmentVariable(KeyVariable) == "off"
+            ? null : Environment.GetEnvironmentVariable(FileVariable);
+
+        public static readonly Setting Difficulty = Setting.Choice(Tiers.Variable, "Difficulty", SettingTiming.NextGame, Tiers.Hard.Name,
+            Tiers.All.Select(tier => tier.Name).ToArray(),
+            new[] { "Easy", "Medium", "Hard" },
+            value => (Tiers.Parse(value) ?? Tiers.Hard).Name);
+        public static readonly Setting OpponentDeck = Setting.Choice(DealModes.Variable, "AI deck", SettingTiming.NextGame, DealModes.MetaDeal,
+            DealModes.Choices, DealModes.ChoiceLabels,
+            value => DealModes.Name(DealModes.Resolve(value)));
+        public static readonly Setting SearchBudget = Setting.Choice(V2SearchTiers.Variable, "AI search budget", SettingTiming.NextGame, V2SearchTiers.DefaultName,
+            V2SearchTiers.Names, V2SearchTiers.Labels,
+            value => V2SearchTiers.Resolve(value).Name);
+
         public static readonly Setting EmotesOn = Setting.Toggle(Emotes.Variable, "Emotes", SettingTiming.NextGame, "1");
         public static readonly Setting EmoteRate = Setting.Choice(Emotes.RateVariable, "Emote rate", SettingTiming.NextGame, "normal",
             new[] { "quiet", "normal", "chatty" }, new[] { "Quiet", "Normal", "Chatty" }, RateName);
@@ -141,13 +200,14 @@ namespace GwentAI.Practice
             Coach.DefaultHintSeconds.ToString(CultureInfo.InvariantCulture), new[] { "0", "10", "25", "45" },
             new[] { "Key only", "10 s", "25 s", "45 s" }, HintSeconds);
 
-        // In the order the settings file writer write_env writes them, after GWENT_AI_AGENT.
-        public static readonly Setting[] All = { ThinkTime, EmotesOn, EmoteRate, ArenaOn, ArenaDraftPicker, ProfilesOn, CoachOn, CoachHint };
+        public static readonly Setting DevOverlay = Setting.Toggle("GWENT_DEV_OVERLAY", "Dev overlay", SettingTiming.NextGame, "0");
 
-        // Native search workers (the settings file writer on --native-workers): shown, not changed. They are a ship step (an
-        // identity check, the engine library's md5 and ABI), the game record does not say which workers played,
-        // and only scripts/local_session.py check_native_library can check the library.
-        public const string NativeWorkersVariable = "GWENT_PRACTICE_NATIVE_WORKERS";
+        // In the order used by the settings page.
+        public static readonly Setting[] All =
+        {
+            Difficulty, OpponentDeck, SearchBudget, EmotesOn, EmoteRate,
+            ArenaOn, ArenaDraftPicker, ProfilesOn, CoachOn, CoachHint, DevOverlay,
+        };
 
         // The hint delay's seconds as Coach.Read takes them (unset or unreadable: its default).
         private static string HintSeconds(string value)
@@ -452,6 +512,15 @@ namespace GwentAI.Practice
             Playtest = file;
         }
 
+        private string DefaultFor(Setting setting)
+        {
+            if (setting == ModSettings.SearchBudget && m_Started.TryGetValue(V2SearchTiers.DefaultVariable, out string budget))
+            {
+                return V2SearchTiers.Resolve(budget).Name;
+            }
+            return setting.Default;
+        }
+
         // The value in force: for a next-game setting the one the next game uses, for a restart setting the one
         // this client started with. As written; Setting.Reads gives what the mod makes of it.
         public string Current(Setting setting)
@@ -461,13 +530,19 @@ namespace GwentAI.Practice
             {
                 return value;
             }
-            return m_Started.TryGetValue(setting.Variable, out value) && !string.IsNullOrEmpty(value) ? value : setting.Default;
+            return m_Started.TryGetValue(setting.Variable, out value) && !string.IsNullOrEmpty(value) ? value : DefaultFor(setting);
         }
 
         // The value the client's next start reads: the file's, else the default.
         public string Saved(Setting setting)
         {
-            return Playtest.Get(setting.Variable) ?? setting.Default;
+            string saved = Playtest.Get(setting.Variable);
+            if (saved == null && (setting == ModSettings.Difficulty || setting == ModSettings.OpponentDeck ||
+                                  setting == ModSettings.SearchBudget || setting == ModSettings.DevOverlay))
+            {
+                return Current(setting);
+            }
+            return saved ?? setting.Default;
         }
 
         // The restart values the file changes, which wait for the next start.
@@ -529,7 +604,7 @@ namespace GwentAI.Practice
             List<SettingChange> live = new List<SettingChange>();
             foreach (Setting setting in ModSettings.All.Where(setting => setting.Timing == SettingTiming.NextGame))
             {
-                string value = registered.Get(setting.Variable) ?? setting.Default;
+                string value = registered.Get(setting.Variable) ?? DefaultFor(setting);
                 if (setting.Reads(value) != setting.Reads(Current(setting)))
                 {
                     m_Changed[setting.Variable] = value;

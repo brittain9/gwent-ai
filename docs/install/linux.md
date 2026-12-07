@@ -1,29 +1,31 @@
 # Linux
 
-The current build has been exercised on Fedora 44, x86-64. Debian and Ubuntu package names are provided
-but untested. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-and extract it beside your [client](client.md): the folders should be
+`1.0.0` has been built and exercised on Linux (x86-64, Arch Linux; earlier
+releases on Fedora 44). Debian and Ubuntu package names are listed below for
+convenience but remain untested.
+
+[Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
+(`gwent-ai-v1.0.0.zip`) and extract it beside your [client](client.md) as
 `gwent-ai/` and `client/`.
 
 ## Prerequisites
 
-The download contains the AI, matching search workers and server helpers.
-It needs Mono 6 to run the workers; no .NET SDK or C compiler is needed.
+Install the **.NET 10 runtime** (for the neural search worker) and the standard
+Play tools below. Setup checks everything automatically and prints an install
+command for anything missing—it never installs system packages or asks for
+`sudo`.
 
-| Needs | Fedora | Debian / Ubuntu |
-| --- | --- | --- |
-| Mono 6 | `mono-core` | `mono-complete` |
-| Python 3.10+ | `python3` | `python3` |
-| uv | `uv` | `pipx install uv` |
-| curl, unzip, tar | `curl unzip tar` | `curl unzip tar` |
-| Wine (64-bit, WoW64) | `wine` | `wine wine64` |
-| nginx | `nginx` | `nginx` |
-| bubblewrap, unshare, ip, openssl | `bubblewrap util-linux iproute openssl` | `bubblewrap util-linux iproute2 openssl` |
-| Vulkan GPU driver (for DXVK) | your GPU's driver | your GPU's driver |
-| Unprivileged user namespaces | on by default | see Ubuntu note below |
-
-Setup checks these prerequisites and prints install commands for missing
-packages. It never installs system packages or asks for root.
+| Needs | Arch Linux | Fedora | Debian / Ubuntu |
+| --- | --- | --- | --- |
+| .NET 10 runtime | `dotnet-runtime` | `dotnet-runtime-10.0` | `dotnet-runtime-10.0` |
+| Python 3.10+ | `python` | `python3` | `python3` |
+| uv | `uv` | `uv` | `pipx install uv` |
+| curl, unzip, tar | `curl unzip tar` | `curl unzip tar` | `curl unzip tar` |
+| Wine (64-bit, WoW64) | `wine` | `wine` | `wine wine64` |
+| nginx | `nginx` | `nginx` | `nginx` |
+| bubblewrap, unshare, ip, openssl | `bubblewrap util-linux iproute2 openssl` | `bubblewrap util-linux iproute openssl` | `bubblewrap util-linux iproute2 openssl` |
+| Vulkan GPU driver (for DXVK) | your GPU's driver | your GPU's driver | your GPU's driver |
+| Unprivileged user namespaces | on by default | on by default | see Ubuntu note below |
 
 ## Install and play
 
@@ -34,71 +36,58 @@ scripts/setup.sh --play --prebuilt
 scripts/run-local.sh
 ```
 
-Setup downloads the pinned MelonLoader and DXVK files, checks their hashes,
-derives the card data from your client, and installs the AI, roster and
-card data into the client. Choose **Single-player, then Practice**.
-Close the game to stop the session.
+Setup downloads pinned MelonLoader 0.5.7, DXVK 2.7.1, and the `.NET 10` search
+worker's NuGet packages (including ONNX Runtime), checks every hash, derives
+card data from your client, and installs the mod and deck roster. Choose
+**Single-player → Practice** (or **Arena**), and close the game to stop the
+session.
 
-- Setup prints `card table: sha256 db0dbb0424c3e29b`; the same value means
-  your client matches the one the AI was measured with.
-- The AI uses up to six helper processes on Mono. Set `--workers N` or
-  `GWENT_PRACTICE_WORKERS=N` to change this. `0` makes the AI search in the
-  game process, which is weaker. Other settings: [options.md](options.md).
-- `scripts/run-local.sh --windowed` uses a 1280×720 window.
-  `--stock-ai` plays against the game's own AI.
-- To update, extract the next complete release beside your client and run
-  its setup. Keep the AI and workers from the same release.
+- Setup prints `card table: sha256 db0dbb0424c3e29b`; a matching value confirms
+  your client matches the build this release was verified with.
+- The download starts on the **Fast (512 simulations)** search budget. Press
+  **F9 between games** (or open **Settings → Mod**) to raise the budget, pick
+  opponent deck filters, or configure emotes, opponent profiles, Coach, or
+  Arena drafting. See [Playing and features](playing.md).
+- Common flags: `--windowed` (1280×720 window), `--username NAME` (switch
+  local profile), `--stock-ai` (built-in AI), `--smoke` (verify local server,
+  namespace isolation, Wine, and neural worker without starting the game). See
+  [Options](options.md).
 
-**Ubuntu 24.04 and later** restrict unprivileged user namespaces through
-AppArmor. Setup reports this. Options (untested here): allow them for the
-session (`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`) or
-add an AppArmor profile allowing `userns` for `/usr/bin/bwrap` and `/usr/bin/unshare`.
-
-## Settings and new features
-
-Emotes and Arena are on by default. Press **F9 between games** to change
-available settings. New optional features include difficulty levels,
-mirror decks, coach hints, opponent profiles, personalities, recurring
-rivals, local Casual games and good-game exchanges.
-
-Arena still drafts randomly by default. Select **Scored** or **Learned**
-on the settings page for a rated drafter. The end-of-run rewards screen
-remains incomplete; restart the client for the next ticket.
-
-See [Playing and features](playing.md) for enable commands and limits,
-and [Options](options.md) for defaults. The new features have not all been
-checked on macOS or Windows.
+**Ubuntu 24.04+ AppArmor note:** Ubuntu restricts unprivileged user namespaces
+by default. Setup detects this; options (untested here) are allowing them for
+the session (`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`) or
+adding an AppArmor profile granting `userns` to `/usr/bin/bwrap` and
+`/usr/bin/unshare`.
 
 ## Build from source
 
-To build instead, also install .NET SDK 10 and MinGW-w64 GCC
-(`dotnet-sdk-10.0 mingw64-gcc` on Fedora;
-`dotnet-sdk-10.0 gcc-mingw-w64-x86-64` on Debian/Ubuntu, using Microsoft's
-SDK feed if needed). Run `scripts/setup.sh --play` without `--prebuilt`,
-then `scripts/run-local.sh`. After changing
-source, run `scripts/build-local.sh` and `scripts/prepare-local.py` again.
+Install the **.NET 10 SDK** and **MinGW-w64 GCC** (`dotnet-sdk mingw-w64-gcc`
+on Arch; `dotnet-sdk-10.0 mingw64-gcc` on Fedora;
+`dotnet-sdk-10.0 gcc-mingw-w64-x86-64` on Debian/Ubuntu). Run
+`scripts/setup.sh --play` (without `--prebuilt`), then `scripts/run-local.sh`.
+After changing code, run `scripts/build-local.sh` and
+`scripts/prepare-local.py`.
 
 ## Isolation
 
-`run-local.sh` runs the server and the game in unprivileged user, network,
-mount and PID namespaces: the GOG hostnames resolve to the local server
-inside a private network with no external route, and no system hosts file,
-DNS, firewall or service setting changes. The rest of `/home`, `/opt` and
-`/tmp` is hidden; only the client and `.runtime` are writable. The game
-keeps the GPU, the X11 display and your audio socket. This is practical
-isolation, not a guarantee against a malicious client.
+`run-local.sh` runs the server, neural worker and game inside unprivileged
+user, network, mount and PID namespaces (`unshare` + `bwrap`):
 
-The server uses fake authentication, and the restoration mod accepts any
-TLS certificate, for compatibility with the old client. Do not expose the
-server to a network. The local certificate is not added to the system trust
-store.
+- GOG hostnames resolve to `127.0.0.1` inside a private loopback-only network
+  with no external route (including on `systemd-resolved` distros via a
+  namespace-local `nsswitch.conf`).
+- `/home`, `/opt` and `/tmp` are hidden behind `tmpfs`; only `.runtime`,
+  `data/human-games` and `client` are writable.
+- No system hosts file, DNS, firewall, service, or certificate store changes.
+  The game keeps GPU, X11 display and audio access. This is practical
+  isolation, not a security boundary against a malicious client.
 
 ## Logs
 
-All runtime state is under `.runtime` (ignored by Git).
+All runtime state stays under `.runtime/` (ignored by Git):
 
 | Path | Contents |
 | --- | --- |
-| `.runtime/logs/` | Server, Galaxy helper, DNS, Wine setup, search worker and game logs |
-| `.runtime/wine/drive_c/users/<you>/AppData/LocalLow/CDProjektRED/Gwent/output_log.txt` | Unity's log |
+| `.runtime/logs/` | Server, nginx, DNS, Wine setup, `search-worker.log` and game logs |
+| `.runtime/wine/drive_c/users/<you>/AppData/LocalLow/CDProjektRED/Gwent/output_log.txt` | Unity log |
 | `../client/MelonLoader/Latest.log` | Loader and mod status; shows whether `GwentAI` loaded |

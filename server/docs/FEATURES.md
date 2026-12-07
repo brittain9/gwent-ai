@@ -15,7 +15,15 @@ real matches against other people.
 
 - **Make an account** and sign in.
 - **Build decks** from your collection.
-- **Play against the AI** in practice matches and challenges.
+- **Practice and local Casual** award player XP for completed matches. Round
+  crowns count toward the first six of the day, including crowns earned in a
+  match you lose. Later matches can advance the next daily tier.
+- **Multiplayer → Ranked** unlocks at player level 10 in a local play session.
+  Your profile starts at rank 1. As you climb, the AI draws stronger decks and
+  searches more deeply. [Local Ranked rules](../../docs/client/tiers.md#local-ranked)
+- **Single-player → Challenges** uses each challenge’s original opponent and
+  deck. A first challenge win earns profile progress even when the optional
+  item reward catalog is empty.
 - **Play online against other people** on the server through casual
   matchmaking — the main event.
 - **Buy and open kegs** to expand your collection.
@@ -30,7 +38,7 @@ real matches against other people.
 
 ## Not yet implemented
 
-- **Ranked play** — ranked matchmaking, leaderboards, and seasons.
+- **Online Ranked** against other people, global standings, and rotating seasons.
 - **Arena rewards** and arena matchmaking against other people.
 - **Buying meteorite powder.**
 - **Trinket unlocking** — all trinkets are available from the start rather than

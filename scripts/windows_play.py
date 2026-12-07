@@ -2,7 +2,7 @@
 """Play Practice against the AI on Windows, natively.
 
     scripts\\setup.cmd [--client DIR] [--trust-cert | --untrust-cert]   once, and after an update
-    scripts\\run-local.cmd [--windowed] [--username NAME] [--workers N] [--stock-ai] [--smoke]
+    scripts\\run-local.cmd [--windowed] [--username NAME] [--stock-ai] [--smoke]
     scripts\\setup.cmd --uninstall        take everything back out of the client
 
 Setup writes only inside this folder and the client folder: pinned downloads
@@ -217,7 +217,13 @@ def setup(args):
     say("  .NET 10 runtime: ready")
 
     step("The AI (dist)")
+    import local_session
     import windows_build
+    packaged = ROOT / local_session.PACKAGED_ONNX
+    missing_model = [name for name in (*local_session.ONNX_GRAPHS, "v2_meta.json")
+                     if not (packaged / name).is_file()]
+    if missing_model:
+        raise SystemExit(f"The neural model is missing {', '.join(missing_model)}; extract the complete release again.")
     missing = [name for name in DIST_REQUIRED if not (paths.DIST / name).is_file()]
     if missing:
         raise SystemExit(f"Missing dist\\{', dist\\'.join(missing)}: extract the complete release next to the "
@@ -436,15 +442,14 @@ def run(args):
     # is closed; workers also get a memory ceiling.
     job = winjob.Job()
     job.add_current()
-    memory_mb = int(os.environ.get("GWENT_WORKER_MEMORY_MB", "2048"))
+    memory_mb = int(os.environ.get("GWENT_WORKER_MEMORY_MB", "4096"))
     worker_job = winjob.Job(process_memory_mb=memory_mb * 3 // 2)
-    if args.workers is None:
-        import local_session
-        args.workers = int(os.environ.get("GWENT_PRACTICE_WORKERS", local_session.default_workers()))
     windows_session.run(args, job, worker_job)
 
 
 def main(argv=None):
+    import local_session
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     setup_parser = sub.add_parser("setup", help="prepare this folder and the client (run once, and after updates)")
@@ -465,10 +470,7 @@ def main(argv=None):
                             help="the local profile to play as, made when new (default: the last one; "
                                  "the first session names it after your login name)")
     run_parser.add_argument("--windowed", action="store_true")
-    run_parser.add_argument("--stock-ai", action="store_true", help="Practice against the built-in AI")
-    run_parser.add_argument("--workers", type=int,
-                            help="search worker processes (0: search in the game process only; "
-                                 "default: cores - 2, at most 6; GWENT_PRACTICE_WORKERS)")
+    run_parser.add_argument("--stock-ai", action="store_true", help="Practice against the game's built-in AI")
     run_parser.set_defaults(func=run)
     args = parser.parse_args(argv)
     if sys.platform != "win32":

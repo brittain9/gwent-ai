@@ -20,6 +20,7 @@ import threading
 DATA_DIR = os.environ.get("GWENT_DATA_DIR",
                           os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(DATA_DIR, "gwent.db")
+LOCAL_MATCH_FIELDS = ("local_game_results", "local_ranked")
 
 # Default data for new users (same as the old load_data default)
 DEFAULT_USER_DATA = {
@@ -199,9 +200,28 @@ def save_data(data, user_id=None):
     if not user_id:
         return
     conn = _get_conn()
-    blob = json.dumps(data)
-    conn.execute("UPDATE users SET data=? WHERE id=?", (blob, int(user_id)))
-    conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = load_data(user_id)
+        # Other routes save detached snapshots. Keep any result recorded after
+        # the snapshot was read. Only update_data writes these match fields.
+        for key in LOCAL_MATCH_FIELDS:
+            if key in current:
+                data = {**data, key: current[key]}
+        conn.execute("UPDATE users SET data=? WHERE id=?", (json.dumps(data), int(user_id)))
+
+def update_data(user_id, update):
+    """Apply an update to an existing account in a single write transaction."""
+    conn = _get_conn()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if get_user_by_id(user_id) is None:
+            return False, None
+        data = load_data(user_id)
+        result = update(data)
+        if result is not None:
+            conn.execute("UPDATE users SET data=? WHERE id=?", (json.dumps(data), user_id))
+        return True, result
 
 
 # ---------------------------------------------------------------------------

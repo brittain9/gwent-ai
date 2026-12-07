@@ -143,9 +143,12 @@ namespace GwentAI.Search
                                    ELocation.Graveyard | ELocation.Void;
             foreach (Card card in game.CardManager.BoardManager.GetCardsInLocation(EPlayerId.P1 | EPlayerId.P2, seen))
             {
+                if (card.Id < first || card.Id > last || !card.IsVisibleTo(observer))
+                {
+                    continue;
+                }
                 CardTemplate template = card.Template;
-                if (card.IsVisibleTo(observer) && card.Id >= first && card.Id <= last && template.Availability != EAvailability.NonOwnable &&
-                    template.Tier != ECardTier.Leader)
+                if (template.Availability != EAvailability.NonOwnable && template.Tier != ECardTier.Leader)
                 {
                     known.TryGetValue(template.Id, out int count);
                     known[template.Id] = count + 1;
@@ -458,6 +461,12 @@ namespace GwentAI.Search
             // ambushes their creators can create (FaceDownGuess.Created); the
             // named ones are in Recalled. Null with the flag off.
             internal Dictionary<ushort, List<int>> Created;
+
+            // The fair observations a different sampler can use to build a world.
+            // These sequences never include the hand or deck oracle inputs.
+            public IEnumerable<KeyValuePair<int, int>> KnownDeckCards => Known;
+            public IEnumerable<KeyValuePair<ushort, int>> RecalledCards => Recalled;
+            public IEnumerable<KeyValuePair<ushort, List<int>>> CreatedCards => Created;
         }
 
         // The sampled decks one tree keeps for a decision (ArenaDraftModel).
@@ -516,10 +525,6 @@ namespace GwentAI.Search
                 prepared.Fits = BestFits(game, observer, prepared.Known, out prepared.Mismatches);
             }
             prepared.OwnStates = CardStates(game.CardManager.BoardManager.GetLocation(observer, ELocation.Deck).Cards);
-            if (SearchContextDiagnostic.Enabled) SearchContextDiagnostic.Publish("belief-prepared", new Dictionary<string, object>
-            {
-                ["prepared"] = prepared, ["creationHistory"] = history, ["belief"] = this,
-            });
             return prepared;
         }
 
@@ -682,7 +687,7 @@ namespace GwentAI.Search
 
         // The player's current deck list, which some abilities read, made to
         // match the deck's cards after transforms.
-        private static void SyncDeckState(GameController copy, EPlayerId id)
+        public static void SyncDeckState(GameController copy, EPlayerId id)
         {
             BattleDeck state = copy.PlayerManager.GetPlayer(id).CurrentDeckState;
             if (state == null)
@@ -722,18 +727,37 @@ namespace GwentAI.Search
         // face-down card) gets the tokens the engine gives an ambush on the
         // board back from its new template, so the sample's ambush can flip,
         // and a face-down card its Lock, so a locked one cannot act.
-        private static int Transform(GameController copy, List<KeyValuePair<Card, int>> plan, bool armFaceDown)
+        public static void ApplyWorldTemplates(GameController copy, List<KeyValuePair<Card, int>> plan)
+        {
+            Transform(copy, plan, armFaceDown: true, countChanges: false);
+        }
+
+        private static int Transform(GameController copy, List<KeyValuePair<Card, int>> plan, bool armFaceDown, bool countChanges = true)
         {
             List<AAction> queued = copy.ActionManager.Actions;
             HashSet<AAction> before = new HashSet<AAction>(queued);
             int instances = copy.AbilityManager.ActiveInstances.Count;
             int changed = 0;
-            List<KeyValuePair<Card, int>> armed = armFaceDown ? plan.Select(entry => new KeyValuePair<Card, int>(entry.Key, (int)entry.Key.Data.Tokens.Tokens)).ToList() : null;
-            CardDefinition placeholder = new CardDefinition(Placeholder(), isPremium: false);
+            List<KeyValuePair<Card, int>> armed = armFaceDown
+                ? plan.Where(entry => countChanges || entry.Key.Position.IsActive)
+                    .Select(entry => new KeyValuePair<Card, int>(entry.Key, (int)entry.Key.Data.Tokens.Tokens)).ToList()
+                : null;
+            int placeholderId = Placeholder();
+            CardDefinition placeholder = new CardDefinition(placeholderId, isPremium: false);
+            if (!countChanges && s_AlternatePlaceholder == 0)
+            {
+                throw new InvalidOperationException("strict determinization requires a second trigger-free template");
+            }
+            CardDefinition alternate = countChanges ? default(CardDefinition) : new CardDefinition(s_AlternatePlaceholder, isPremium: false);
             foreach (KeyValuePair<Card, int> entry in plan)
             {
-                changed += entry.Key.Definition.TemplateId == entry.Value ? 0 : 1;
-                entry.Key.Transform(placeholder, EResetMode.All);
+                if (countChanges && entry.Key.Definition.TemplateId != entry.Value)
+                {
+                    changed++;
+                }
+                // A strict sampled card must reset even if its real template
+                // and sampled template both match the default placeholder.
+                entry.Key.Transform(!countChanges && entry.Value == placeholderId ? alternate : placeholder, EResetMode.All);
             }
             foreach (KeyValuePair<Card, int> entry in plan)
             {
@@ -759,16 +783,20 @@ namespace GwentAI.Search
         }
 
         private static int s_Placeholder;
+        private static int s_AlternatePlaceholder;
 
-        // The lowest collectible bronze without passive triggers.
+        // Two collectible bronzes without passive triggers. The original
+        // belief still uses the lowest one as its placeholder.
         private static int Placeholder()
         {
             if (s_Placeholder == 0)
             {
-                s_Placeholder = GameSharedData.Instance.SharedRuntimeTemplates.Values
+                int[] placeholders = GameSharedData.Instance.SharedRuntimeTemplates.Values
                     .Where(runtime => runtime.Template.Availability == EAvailability.BaseSet && runtime.Template.Tier == ECardTier.Bronze &&
                                       (runtime.Ability == null || runtime.Ability.PassiveTriggers.Count == 0))
-                    .Min(runtime => runtime.Template.Id);
+                    .Select(runtime => runtime.Template.Id).Distinct().OrderBy(id => id).Take(2).ToArray();
+                s_AlternatePlaceholder = placeholders.Skip(1).FirstOrDefault();
+                s_Placeholder = placeholders[0];
             }
             return s_Placeholder;
         }
@@ -891,10 +919,6 @@ namespace GwentAI.Search
 
         private double TierWeight(ECardTier tier, int round)
         {
-            if (OpponentStyle)
-            {
-                return Search.OpponentStyle.Select(SelfPlayStyle).HoldWeight(tier, round);
-            }
             return tier == ECardTier.Gold ? HandBias * HandBias : tier == ECardTier.Silver ? HandBias : 1;
         }
 

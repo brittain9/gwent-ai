@@ -24,14 +24,9 @@
     <Reference Private="false" Include="$(LoaderDir)/MelonLoader.dll" />
     <Reference Private="false" Include="$(LoaderDir)/0Harmony.dll" />
   </ItemGroup>
-  <!-- Practice reads the evaluator, the value net and the policy prior from
-       the mod itself; the prior's card columns and the value net's static
-       columns are zeroed and filled from the client at load time
-       (PolicyModel, ValueNet.Complete). -->
+  <!-- Embedded metadata for Ranked roster selection and optional rated Arena drafting. -->
   <ItemGroup>
-    <EmbeddedResource Include="../data/eval/round.json" LogicalName="eval/round.json" />
-    <EmbeddedResource Include="../data/model/xi1f.vnet" LogicalName="eval/value.vnet" />
-    <EmbeddedResource Include="../data/model/xi2w2.pnet" LogicalName="eval/policy.pnet" />
+    <EmbeddedResource Include="../data/decks/deck-folds.json" LogicalName="decks/development-folds.json" />
     <!-- Arena draft scores and synergy judgments; local card data supplies
          category memberships and tutor targets at runtime. -->
     <EmbeddedResource Include="../data/arena/card-ratings.mod.json" LogicalName="arena/card-ratings.json" />

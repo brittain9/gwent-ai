@@ -85,19 +85,16 @@ namespace GwentAI.Practice
         // A new Practice game's emotes; null when GWENT_AI_EMOTES is off and
         // no personality is set (a personality speaks with its own emotes).
         // Before the game record's Begin, so the end-of-game taunt is in it.
-        // personality: this game's personality (a rival's), in place of
-        // GWENT_AI_PERSONALITY's value; null reads the variable as before.
-        public static PracticeEmotes Begin(GameController game, EPlayerId human, int seed, Action<string> log, string personality = null)
+        public static PracticeEmotes Begin(GameController game, EPlayerId human, int seed, Action<string> log)
         {
             s_Current = null;
-            string setting = personality ?? Environment.GetEnvironmentVariable(Personality.Variable);
+            string setting = Environment.GetEnvironmentVariable(Personality.Variable);
             string switched = Environment.GetEnvironmentVariable(Emotes.Variable);
-            // GWENT_AI_EMOTES=0 silences a personality too, a rival's included.
+            // GWENT_AI_EMOTES=0 silences a personality too.
             Personality.Profile profile = Personality.ChooseFor(switched, setting, seed);
             if (profile == null && switched?.Trim() != "0" && Personality.Unknown(setting))
             {
-                string source = personality != null ? "this game's personality" : Personality.Variable;
-                log($"Practice AI personality: {source}={setting} is not polite, quiet, cocky, friendly, mixed or none; today's emotes");
+                log($"Practice AI personality: {Personality.Variable}={setting} is not polite, quiet, cocky, friendly, mixed or none; today's emotes");
             }
             if (profile == null && !Emotes.Enabled)
             {
@@ -406,7 +403,7 @@ namespace GwentAI.Practice
         // without a personality (today's pause stands). Read on the first
         // frame its answer is ready, before Decided.
         public TimeSpan? Pause(Player ai, ARequestAction request, List<Move> moves, DecisionStat stat, TimeSpan elapsed, TimeSpan fallback,
-                               int thinkMs, double extend)
+                               int thinkMs, double extend, bool nonStacking = false)
         {
             if (Character == null || m_Ended || ai.Id != m_Ai || moves == null)
             {
@@ -430,7 +427,7 @@ namespace GwentAI.Practice
                 }
                 double floor = thinkMs / 2000.0;
                 double shown = Character.Pause(kind, elapsed.TotalSeconds, floor, thinkMs * Math.Max(1, extend) / 1000.0,
-                    fallback.TotalSeconds, Now);
+                    fallback.TotalSeconds, Now, nonStacking);
                 double waited = Character.LastWaited;
                 bool fresh = stat != null && stat != m_LastStat;
                 m_Paces.Add(new Dictionary<string, object>
@@ -666,8 +663,7 @@ namespace GwentAI.Practice
         }
 
         // The persona style the AI of `game` follows at its end screen: its
-        // personality's look style (GWENT_AI_PERSONALITY's or a rival's, from
-        // Begin), else Personality.StyleFor(seed).
+        // personality's look style (from Begin), else Personality.StyleFor(seed).
         public static Emotes.Persona StyleFor(GameController game, int seed)
         {
             PracticeEmotes current = s_Current;

@@ -1,0 +1,57 @@
+{
+  "schema": "v2-onnx-local-client-tags-v1",
+  "client_static_tags_sha256": "92dfb64b0cba5f02d96cf50ea3abbf95b2e7f0886ad28da1b0bbf365c7803d51",
+  "search_defaults": {
+    "c_scale": 1.0,
+    "root_temp": 1.08,
+    "priv_blend": 0.35,
+    "min_pass_visits": 4,
+    "c_puct": 1.25,
+    "midturn_topk": 4,
+    "max_midturn_steps": 10
+  },
+  "search_tiers": {
+    "512": {
+      "worlds": 16,
+      "iters": 32,
+      "mulligan_worlds": 16,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    },
+    "1024": {
+      "worlds": 16,
+      "iters": 64,
+      "mulligan_worlds": 16,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    },
+    "2048": {
+      "worlds": 32,
+      "iters": 64,
+      "mulligan_worlds": 24,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    },
+    "3072": {
+      "worlds": 48,
+      "iters": 64,
+      "mulligan_worlds": 24,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    },
+    "4096": {
+      "worlds": 64,
+      "iters": 64,
+      "mulligan_worlds": 24,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    },
+    "6144": {
+      "worlds": 64,
+      "iters": 96,
+      "mulligan_worlds": 24,
+      "mulligan_iters": 8,
+      "c_scale": 1.0
+    }
+  }
+}

@@ -3,7 +3,7 @@ using GwentAI.Practice;
 using GwentGameplay;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(GwentAI.GwentAIMod), "GwentAI", "0.5.0", "gwent-ai", null)]
+[assembly: MelonInfo(typeof(GwentAI.GwentAIMod), "GwentAI", "1.0.0", "gwent-ai", null)]
 [assembly: MelonGame("CDProjektRED", "Gwent")]
 
 namespace GwentAI
@@ -12,26 +12,57 @@ namespace GwentAI
     // (GWENT_STOCK_AI=1 keeps the client's own AI), installed on the first
     // frame after the client has loaded its shared game data, before any
     // game. Code that drives Practice itself can turn the install off
-    // (PracticeAI.Enabled) in its OnInitializeMelon. The settings page
-    // (SettingsPage) runs whenever the session names the playtest file,
-    // whoever installs Practice.
+    // (PracticeAI.Enabled) in its OnInitializeMelon. The Mod tab can be
+    // enabled independently by a session that names its playtest file.
     public class GwentAIMod : MelonMod
     {
         // Whether Practice was installed, and whether that was tried.
         private bool m_Practice;
         private bool m_PracticeTried;
-        private SettingsPage m_Page;
+        private PowerSaver m_PowerSaver;
 
         public override void OnInitializeMelon()
         {
-            // First: the page records the session's values before anything runs.
             try
             {
-                m_Page = SettingsPage.Create(LoggerInstance.Msg);
+                FileLogBuffering.Install(HarmonyInstance);
             }
             catch (Exception ex)
             {
-                LoggerInstance.Error("GwentAI: the settings page did not start; Practice plays as the playtest file set it. " + ex);
+                LoggerInstance.Warning("GwentAI: client log buffering did not install. " + ex.Message);
+            }
+            // The tab records the session's values before Practice installs.
+            try
+            {
+                SettingsPage.Install(HarmonyInstance, LoggerInstance.Msg);
+            }
+            catch (Exception ex)
+            {
+                LoggerInstance.Error("GwentAI: the Mod settings tab did not start. " + ex);
+            }
+            try
+            {
+                m_PowerSaver = PowerSaver.Create(LoggerInstance.Msg);
+            }
+            catch (Exception ex)
+            {
+                LoggerInstance.Error("GwentAI: power saver did not start; client uses default frame pacing. " + ex);
+            }
+            try
+            {
+                DevOverlay.Install(LoggerInstance.Msg);
+            }
+            catch (Exception ex)
+            {
+                LoggerInstance.Warning("GwentAI: dev overlay did not start. " + ex.Message);
+            }
+            try
+            {
+                LocalProgression.Install(HarmonyInstance, LoggerInstance.Warning);
+            }
+            catch (Exception ex)
+            {
+                LoggerInstance.Error("GwentAI: local player progression did not start. " + ex);
             }
             // Practice: the fair search, unless the stock AI is asked for.
             if (Environment.GetEnvironmentVariable("GWENT_STOCK_AI") == "1")
@@ -61,14 +92,10 @@ namespace GwentAI
             WorkerSearch.CloseAll();
         }
 
-        public override void OnGUI()
-        {
-            m_Page?.Draw();
-        }
-
         public override void OnUpdate()
         {
-            m_Page?.Update();
+            m_PowerSaver?.Update();
+            LocalProgression.Update();
             if (!m_PracticeTried && PracticeAI.Enabled && GameSharedData.Instance != null)
             {
                 // Once: a failed install leaves its error in the log and the

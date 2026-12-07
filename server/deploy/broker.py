@@ -575,8 +575,8 @@ def send_accomplishment_notifications(game_id=0, currencies=None, items=None,
                                        level_before=1, level_after=1,
                                        cells_before=0, cells_after=0,
                                        crowns_before=0, crowns_after=0,
-                                       wins_today=1, target_user_id=None):
-    """Push the notifications that follow a casual multiplayer match.
+                                       wins_today=1, target_user_id=None, season_progress=None):
+    """Push the native outcome packs for a completed game.
 
     For multiplayer casual the outcome screen keys MatchRewardData by the
     numeric game_id from GameLogId (set via the GameFinished lobby event).
@@ -695,6 +695,15 @@ def send_accomplishment_notifications(game_id=0, currencies=None, items=None,
                 ]
             },
         })
+
+    if season_progress is not None:
+        notifications.extend([
+            {"id": ts + 7, "type": "reward_promise",
+             "context": dict(ctx, tag="season_progress_reward"),
+             "payload": {"items_added": 0, "currencies_added": 0, "cards_added": 0}},
+            {"id": ts + 8, "type": "season_progress",
+             "context": dict(ctx, tag="season_progress"), "payload": season_progress},
+        ])
 
     # The native Galaxy SDK occasionally drops pushes if they arrive while it
     # is still settling its subscription state. A small lead-in delay plus a
@@ -1009,7 +1018,7 @@ def notification_trigger_server():
                     args=(game_id, currencies, items, cards, currency_totals,
                           xp_before, xp_after, level_before, level_after,
                           cells_before, cells_after, crowns_before, crowns_after,
-                          wins_today, target_uid),
+                          wins_today, target_uid, payload.get("season_progress")),
                     daemon=True,
                 ).start()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")

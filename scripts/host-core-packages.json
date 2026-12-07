@@ -2,6 +2,28 @@
   "HarmonyX/2.16.1": {
     "lib/netstandard2.0/0Harmony.dll": "70e7647876b6c3d874ea99b56627a95d1dce2e1dd791981a002578a2febc9bbd"
   },
+  "Microsoft.ML.OnnxRuntime.Managed/1.32.0": {
+    "lib/net8.0/Microsoft.ML.OnnxRuntime.dll": "e05bc3af19364b5cb8da143a3e0f295e1a277f035db52df6aa3fda3ce4202158"
+  },
+  "Microsoft.ML.OnnxRuntime/1.32.0": {
+    "runtimes/android/native/onnxruntime.aar": "23e074abd1d05d366ce01d80181c9cb9def3b626665fc88fe7fbff21ba2ce16e",
+    "runtimes/ios/native/onnxruntime.xcframework.zip": "339162cb352a4220321548b8387bc753e1b845633106c8c9cb9791ef2668b65e",
+    "runtimes/linux-arm64/native/libonnxruntime.so": "fd1db07c49cb1ad11370ef4393a405eef959fa9622fb5b2880f85d025757e719",
+    "runtimes/linux-arm64/native/libonnxruntime_providers_shared.so": "f91fa2b0a2b8dba9cbc319254d342fa8201fd94b5912b9ce717f82e2207ee3d5",
+    "runtimes/linux-x64/native/libonnxruntime.so": "4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc",
+    "runtimes/linux-x64/native/libonnxruntime_providers_shared.so": "8ef51f6bf2c621fc129f625b22241fa6f9a5870bc08eaf2fdd279169ec40d09a",
+    "runtimes/osx-arm64/native/libonnxruntime.dylib": "21ff304871400e846a30c8a1165d15173add56598afb45f98227e2dfc716a497",
+    "runtimes/win-arm64/native/onnxruntime.dll": "d9db6113549a3bd1eae55dbcb96bd95ee1f35c2823f39a42972664abab6517d2",
+    "runtimes/win-arm64/native/onnxruntime.lib": "40a3c29156b63727755af86491d5f9dbd44eb0a46ced687b7441867fa39f524e",
+    "runtimes/win-arm64/native/onnxruntime_providers_azure.lib": "9de35c52595027741b9d19158ae9e84e5bcd872ae16acf477ba7533da0ac342c",
+    "runtimes/win-arm64/native/onnxruntime_providers_shared.dll": "a63690de2f89942e3e3c4dbb9ed77c6b5bfa56def6dc89bff0bdf120df9e5a6d",
+    "runtimes/win-arm64/native/onnxruntime_providers_shared.lib": "cc0a97c8983224ad49cdbead5d503f47975adc4290dca21522c1b25f43dcdf3a",
+    "runtimes/win-x64/native/onnxruntime.dll": "348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042",
+    "runtimes/win-x64/native/onnxruntime.lib": "3bb2e100e5b0ca0c660997ab6ae1670ff3ddf51a30182f6c1f43a57fe4fde55d",
+    "runtimes/win-x64/native/onnxruntime_providers_azure.lib": "e613e7bac11411f810d7dae2932387719402cf91ef16ba66c30351f9dafe90f8",
+    "runtimes/win-x64/native/onnxruntime_providers_shared.dll": "6caf57ac07c9cf72fb4e73c5bb0fe156f02dd60bbbd7385530c9a5654f10f950",
+    "runtimes/win-x64/native/onnxruntime_providers_shared.lib": "f8c868518a86836b468ba1da145353c4775be0fc440a38da252c9e09540f9e00"
+  },
   "Mono.Cecil/0.11.6": {
     "lib/netstandard2.0/Mono.Cecil.Mdb.dll": "28cb367972bdc1cd43e4006306af2fd96d37f4ed4b239ee90e1dc7237a93af7f",
     "lib/netstandard2.0/Mono.Cecil.Pdb.dll": "a332332633fbcb20e8d50e49b4db7bd1557721417122cf0c5f4c42f2332391d0",
@@ -23,6 +45,9 @@
   },
   "MonoMod.Utils/25.0.12": {
     "lib/net10.0/MonoMod.Utils.dll": "61d352e5fd3391bb059e64fe4b90aaaa6267f9b0dcfc875f4fc8aaf78f890888"
+  },
+  "System.Numerics.Tensors/9.0.0": {
+    "lib/net9.0/System.Numerics.Tensors.dll": "9d96dc759fdb54cbc3c26ee65cfd78ff32e3745f418119cc0811e63d3f29ecb9"
   },
   "System.Security.Permissions/10.0.0": {
     "lib/net10.0/System.Security.Permissions.dll": "ed5da0f65bf1f2440e74abb1ee74f515fe566cd88673e51e2c8458cb3616edc8"

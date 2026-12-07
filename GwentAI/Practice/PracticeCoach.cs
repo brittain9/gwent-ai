@@ -115,7 +115,9 @@ namespace GwentAI.Practice
                     log("Coach: off: no search workers (the coach never searches in the client process)");
                     return;
                 }
-                s_Workers = new WorkerSearch(endpoints, s_Settings, s_Belief, prior, log);
+                V2SearchTier budget = V2SearchTiers.Current;
+                s_Workers = new WorkerSearch(endpoints, s_Settings, s_Belief, log, ranked: false,
+                    tier: budget, tierLabel: budget.Name);
                 s_MainThread = Thread.CurrentThread.ManagedThreadId;
                 MoveLog.Applied += OnMove;
                 try
@@ -149,35 +151,17 @@ namespace GwentAI.Practice
         private static SearchSettings Settings(SearchSettings ai)
         {
             SearchSettings settings = ai.Clone();
-            settings.WorkBudgetMs = 0;
             // The human's view only: a diagnostic oracle seat's sight is never the coach's.
             settings.Oracle = settings.HandOracle = settings.ListOracle = false;
-            TierBudget budget = TeacherBudget(ai);
-            settings.Iterations = budget.Iterations;
-            settings.RootSample = budget.RootSample;
+            settings.Iterations = V2SearchTiers.Current.Iterations;
+            settings.Extend = 1;
             return settings;
         }
 
-        private static TierBudget TeacherBudget(SearchSettings ai)
+        private static void Retime(SearchSettings ai, SearchSettings target = null)
         {
-            return Coach.Budget(PracticeAI.Tier, new TierBudget
-            {
-                ThinkMs = ai.TimeBudgetMs, Iterations = ai.Iterations, Extend = ai.Extend, RootSample = ai.RootSample,
-            }, PracticeAI.Iterations());
-        }
-
-        // The AI's clock as the game starts (the settings page sets it at the
-        // next game's start, PracticeAI's postfix): the coach's clock and cap
-        // follow it, unscaled by a tier below full strength (Coach.Budget),
-        // or the coach's cap for an AI without a clock. Main thread, after
-        // the left game's search was told to stop (it may still be finishing;
-        // it reads the new clock, as the AI's settings are rewritten in place
-        // at the same point).
-        private static void Retime(SearchSettings ai)
-        {
-            int clock = TeacherBudget(ai).ThinkMs;
-            s_CapMs = Coach.Cap(s_AskedCapMs, clock, ai.Extend);
-            s_Settings.TimeBudgetMs = clock > 0 ? clock : s_CapMs;
+            s_CapMs = Coach.Cap(s_AskedCapMs, 0, 1);
+            (target ?? s_Settings).TimeBudgetMs = s_CapMs;
         }
 
         // The hint delay at a game's start: GWENT_AI_COACH_HINT_S as Coach.Read takes it, which the settings
@@ -382,12 +366,22 @@ namespace GwentAI.Practice
                     left.Job?.Stop("left");
                     TryClose(left);
                 }
+                if (!PracticeBattleScope.Allows(__instance))
+                {
+                    return;
+                }
                 if (s_Arena != null && s_Arena())
                 {
                     s_Log("Coach: off in this arena game");
                     return;
                 }
-                Retime(PracticeAI.Settings);
+                V2SearchTier budget = V2SearchTiers.Current;
+                SearchSettings settings = s_Settings.Clone();
+                Retime(PracticeAI.Settings, settings);
+                settings.Iterations = budget.Iterations;
+                settings.Extend = 1;
+                s_Settings = settings;
+                s_Workers?.UpdateSettings(settings, budget, budget.Name);
                 Game game = new Game
                 {
                     Live = __instance,
@@ -533,7 +527,7 @@ namespace GwentAI.Practice
             }
             SearchResult result = job.Decision?.Result;
             RootStat best = result?.Root.FirstOrDefault();
-            bool passWins = result?.Source == Ismcts.PassWinSource;
+            bool passWins = result?.Source == PassWin.Source;
             job.BestText = job.BestText ?? BestText(game, job);
             job.HintText = best == null ? "Coach: no suggestion for this decision" :
                 Coach.HintText(job.BestText ?? best.Key, best.Visits > 0 ? best.Mean : (double?)null, passWins);
@@ -581,7 +575,7 @@ namespace GwentAI.Practice
                 CapMs = game.CapMs,
             };
             game.Job = job;
-            job.Snapshot = Playout.Clone(live, (players, id) => new Player(players, id), s_Settings.CloneExact);
+            job.Snapshot = Playout.Clone(live, (players, id) => new Player(players, id));
             job.Copy = job.Snapshot.Game.RequestManager.Requests.First(open => open.Id == request.Id && open.TargetPlayer == game.Human);
             job.Seat = job.Snapshot.Game.PlayerManager.GetPlayer(game.Human);
             List<GameAction> legal = Actions.Legal(job.Copy, job.Seat, new List<string>(), s_Settings.GroupPlays, neighbourSlots: s_Settings.NeighbourSlots);
@@ -732,7 +726,7 @@ namespace GwentAI.Practice
             if (searched != null)
             {
                 SearchResult result = searched.Result;
-                decision.PassWins = result.Source == Ismcts.PassWinSource;
+                decision.PassWins = result.Source == PassWin.Source;
                 decision.Source = result.Source;
                 decision.BestNext = result.Next?.Key;
                 decision.Steps = result.Root.Select(root => new Coach.Root

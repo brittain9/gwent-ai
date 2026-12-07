@@ -29,7 +29,7 @@ namespace GwentAI.Practice
         public const int DefaultHintSeconds = 25;
         public const int DefaultCapMs = 20000;
         // Not in the client's input map (InputActionDefinitions, UIKeyMapper)
-        // nor read by any of its scripts or by our mods (the settings page uses F9).
+        // nor read by any of its scripts or by our other mods.
         public const string DefaultKey = "H";
         // A hint asked on the key stops the search this long after it
         // started at the earliest, so the hint comes within seconds.
@@ -126,10 +126,10 @@ namespace GwentAI.Practice
 
         // The coach's budget from the AI's (Tiers.cs): a teacher at full
         // strength whatever the opponent's tier. A tier that cuts the AI's
-        // budget (Easy, Normal: a quicker clock, fewer simulations) gives the
+        // budget (Easy, Medium: a quicker clock, fewer simulations) gives the
         // coach the budget before the tier: the clock unscaled and Practice's
-        // simulation cap (`practiceIterations`, GWENT_AI_ITERATIONS). Hard,
-        // Impossible and no tier leave the AI's own, so the coach's budget is
+        // simulation cap (`practiceIterations`, GWENT_AI_ITERATIONS). Hard
+        // and no tier leave the AI's own, so the coach's budget is
         // at most the AI's at full strength. The root sample (Easy's draw from
         // the prior, or an agent's `:rsT`) is never the coach's: its hint is
         // the search's own choice.

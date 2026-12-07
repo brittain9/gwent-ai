@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Prepare this checkout after you extract the client to ../client
+# Prepare this folder after you extract the client to ../client
 # (see the install guide).
 #
-#   scripts/setup.sh          the AI and the headless host (Mono)
-#   scripts/setup.sh --play   also Play: Practice in the real client (Wine)
 #   scripts/setup.sh --play --prebuilt   install the downloaded release
+#   scripts/setup.sh --play              build everything from source and install
+#   scripts/setup.sh                     build the AI and .NET 10 host only
 #
 # Linux and macOS (Apple silicon). See the install guide.
 #
@@ -12,18 +12,20 @@
 #    command for your system; it never installs system packages and
 #    never needs root.
 # 2. Downloads pinned third-party files into .local/ and checks SHA-256.
-#    On macOS these include Mono, nginx, uv and Python.
-# 3. Builds the AI and the headless host (with --play: everything).
+#    On macOS these include nginx, uv and Python.
+# 3. With --prebuilt: fetches pinned NuGet libraries for the .NET 10 search
+#    host and derives card data from your client. Without --prebuilt: builds.
 # 4. Reads deck data from your client into .runtime/decks.
-# 5. With --play: installs the mod and decks into your client and makes the
-#    server's files from it (scripts/prepare-local.py).
+# 5. With --play: installs the mod and decks into your client and prepares
+#    the local server's files (scripts/prepare-local.py).
 #
-# It writes only inside this checkout and, with --play, adds files to the
+# It writes only inside this folder and, with --play, adds files to the
 # client. Run it again at any time: finished steps are skipped.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 CLIENT="$(dirname "$ROOT")/client"
 LOCAL="$ROOT/.local"
+MODEL_DIR="$ROOT/data/model/v2-onnx"
 
 PLAY=0
 PREBUILT=0
@@ -31,7 +33,7 @@ for option in "$@"; do
   case "$option" in
     --play) PLAY=1 ;;
     --prebuilt) PREBUILT=1 ;;
-    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 
@@ -53,13 +55,9 @@ WINE_MACOS_SHA256=b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb823
 DXVK_MACOS_NAME=dxvk-macOS-async-v1.10.3-20230507-repack
 DXVK_MACOS_URL=https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-20230507-repack/$DXVK_MACOS_NAME.tar.gz
 DXVK_MACOS_SHA256=acd1520ad105d8ef124a09c8e11a259a5dc8bdc565ad18e0e52693f9807b2477
-# macOS: Mono (x86_64: the host needs x86_64 float semantics) and nginx are
-# prebuilt by platform/macos/build-mono.sh and build-nginx.sh and attached
-# to this release. uv is astral's release asset, with the digest GitHub
-# publishes for it.
-RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v0.5.0
-MONO_MACOS_URL=$RUNTIME_MACOS/mono-6.14.1-x86_64-macos.tar.xz
-MONO_MACOS_SHA256=f502dc49db0045c72ba3029e50700d73632a9d7a6ec6cdd0d85e53d2e4c0d49b
+# macOS: nginx is prebuilt by platform/macos/build-nginx.sh and attached to
+# this release. uv is astral's release asset, with the digest GitHub publishes.
+RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v1.0.0
 NGINX_MACOS_URL=$RUNTIME_MACOS/nginx-1.30.5-arm64-macos.tar.xz
 NGINX_MACOS_SHA256=363178b062a74d9125b0206abec44e47bc2ba9ebdf1a6ec709c6b13360bcc2ac
 UV_MACOS_URL=https://github.com/astral-sh/uv/releases/download/0.10.9/uv-aarch64-apple-darwin.tar.gz
@@ -77,6 +75,7 @@ sha256() {
 }
 
 if ((MACOS)); then PM=brew
+elif command -v pacman >/dev/null; then PM=pacman
 elif command -v dnf >/dev/null; then PM=dnf
 elif command -v apt-get >/dev/null; then PM=apt
 else PM=other
@@ -84,10 +83,16 @@ fi
 
 MISSING_BUILD=()
 MISSING_PLAY=()
-need() {  # need build|play TOOL DNF_PACKAGE APT_PACKAGE [BREW_PACKAGE]
+need() {  # need build|play TOOL DNF_PACKAGE APT_PACKAGE [BREW_PACKAGE] [PACMAN_PACKAGE]
   local kind=$1 tool=$2 package
   command -v "$tool" >/dev/null && return 0
-  case $PM in dnf) package=$3 ;; apt) package=$4 ;; brew) package=${5:-$tool} ;; *) package="$tool" ;; esac
+  case $PM in
+    dnf) package=$3 ;;
+    apt) package=$4 ;;
+    brew) package=${5:-$tool} ;;
+    pacman) package=${6:-$tool} ;;
+    *) package="$tool" ;;
+  esac
   say "  missing ($kind): $tool"
   if [[ $kind == build ]]; then MISSING_BUILD+=("$package"); else MISSING_PLAY+=("$package"); fi
 }
@@ -97,6 +102,7 @@ install_hint() {  # names in parentheses were printed with their own command
   case $PM in
     dnf) say "  sudo dnf install $*" ;;
     apt) say "  sudo apt install $*" ;;
+    pacman) say "  sudo pacman -S $*" ;;
     brew) say "  brew install $*" ;;
     *) say "  install: $*" ;;
   esac
@@ -111,17 +117,24 @@ else
 fi
 
 step "Prerequisites"
-if ((!PREBUILT)); then need build dotnet dotnet-sdk-10.0 dotnet-sdk-10.0 dotnet-sdk; fi
+if ((!PREBUILT)); then
+  need build dotnet dotnet-sdk-10.0 dotnet-sdk-10.0 dotnet-sdk dotnet-sdk
+else
+  RUNTIMES="$(dotnet --list-runtimes 2>/dev/null || true)"
+  if [[ ! "$RUNTIMES" =~ Microsoft\.NETCore\.App[[:space:]]10\. ]]; then
+    die "the neural search worker needs the .NET 10 runtime; install it from https://dotnet.microsoft.com/download/dotnet/10.0 and run setup again."
+  fi
+fi
 # A downloaded release on macOS brings its own uv and Python (.local).
 if ((!MACOS || !PREBUILT)); then
-  need build python3 python3 python3
-  need build uv uv pipx
+  need build python3 python3 python3 python3 python
+  need build uv uv pipx uv uv
 fi
-need build curl curl curl
-need build unzip unzip unzip
-need build tar tar tar
+need build curl curl curl curl curl
+need build unzip unzip unzip unzip unzip
+need build tar tar tar tar tar
 if ((!PREBUILT)) && command -v dotnet >/dev/null && [[ -z "$(dotnet --list-sdks 2>/dev/null)" ]]; then
-  say "  missing: a .NET SDK (only the runtime is installed)"
+  say "  missing: a .NET 10 SDK (only the runtime is installed)"
   MISSING_BUILD+=(dotnet-sdk-10.0)
 fi
 if ((MACOS)); then
@@ -133,11 +146,6 @@ if ((MACOS)); then
     say "  missing: Rosetta 2 (run: softwareupdate --install-rosetta --agree-to-license)"
     MISSING_BUILD+=("(Rosetta 2)")
   fi
-else
-  need build mono mono-core mono-complete
-  if command -v mono >/dev/null && ! mono --version | head -1 | grep -q 'version 6\.'; then
-    say "  warning: $(mono --version | head -1); the host is tested with Mono 6.14"
-  fi
 fi
 if ((!MACOS || !PREBUILT)) && command -v python3 >/dev/null \
    && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
@@ -145,23 +153,20 @@ if ((!MACOS || !PREBUILT)) && command -v python3 >/dev/null \
   MISSING_BUILD+=(python3)
 fi
 if ((MACOS)); then
-  # Wine, DXVK and nginx are pinned downloads; the session's sandbox is the
-  # system's sandbox-exec (platform/macos/session.sb).
   if ((!PREBUILT)); then
     need play x86_64-w64-mingw32-gcc - - mingw-w64
     need play clang - - "(Command Line Tools)"
   fi
 else
-  # The Play path can use tools prepared in .local instead of distribution packages.
-  [[ -x "$LOCAL/wine-fedora/usr/bin/wine64" ]] || need play wine wine "wine wine64"
-  [[ -x "$LOCAL/nginx/sbin/nginx" || -x /usr/sbin/nginx ]] || need play nginx nginx nginx
+  [[ -x "$LOCAL/wine-fedora/usr/bin/wine64" ]] || need play wine wine "wine wine64" wine wine
+  [[ -x "$LOCAL/nginx/sbin/nginx" || -x /usr/sbin/nginx ]] || need play nginx nginx nginx nginx nginx
   if ((!PREBUILT)); then
-    [[ -x "$LOCAL/tools/usr/bin/x86_64-w64-mingw32-gcc" ]] || need play x86_64-w64-mingw32-gcc mingw64-gcc gcc-mingw-w64-x86-64
+    [[ -x "$LOCAL/tools/usr/bin/x86_64-w64-mingw32-gcc" ]] || need play x86_64-w64-mingw32-gcc mingw64-gcc gcc-mingw-w64-x86-64 mingw-w64 mingw-w64-gcc
   fi
-  need play bwrap bubblewrap bubblewrap
-  need play unshare util-linux util-linux
-  need play ip iproute iproute2
-  need play openssl openssl openssl
+  need play bwrap bubblewrap bubblewrap bubblewrap bubblewrap
+  need play unshare util-linux util-linux util-linux util-linux
+  need play ip iproute iproute2 iproute2 iproute2
+  need play openssl openssl openssl openssl openssl
   if [[ ! -x /usr/bin/python3 ]]; then
     say "  missing: /usr/bin/python3 (the backend runs on the system Python)"
     MISSING_PLAY+=(python3)
@@ -203,20 +208,22 @@ fetch() {  # fetch URL FILE SHA256
 
 if ((PREBUILT)); then
   step "Downloaded release"
-  required=(GwentAI.dll host/GwentAI.dll host/GwentHost.exe host/GwentHost.exe.config)
+  for file in v2_ensemble.onnx v2_midturn.onnx v2_meta.json; do
+    [[ -f "$MODEL_DIR/$file" ]] || die "the neural model is missing $file; extract the complete release again."
+  done
+  required=(GwentAI.dll host-core/GwentAI.dll host-core/GwentHost.Core.dll
+            host-core/GwentHost.Core.deps.json host-core/GwentHost.Core.runtimeconfig.json)
   if ((PLAY)); then required+=(GwentBetaRestorationMod.dll GalaxyCommunication.exe netprobe.exe); fi
   if ((PLAY && MACOS)); then required+=(session_net.dylib); fi
   for file in "${required[@]}"; do
     [[ -f "$ROOT/dist/$file" ]] || die "dist/$file is missing; extract the complete release again."
   done
-  [[ "$(sha256 "$ROOT/dist/GwentAI.dll")" == "$(sha256 "$ROOT/dist/host/GwentAI.dll")" ]] \
-    || die "the AI and its search workers differ; extract the complete release again."
+  [[ "$(sha256 "$ROOT/dist/GwentAI.dll")" == "$(sha256 "$ROOT/dist/host-core/GwentAI.dll")" ]] \
+    || die "the AI mod and its .NET search worker differ; extract the complete release again."
 fi
 
 step "Downloads (.local)"
 fetch "$MELONLOADER_URL" "$LOCAL/downloads/MelonLoader.x64.zip" "$MELONLOADER_SHA256"
-# Build references (MelonLoader.dll, 0Harmony.dll) and the host's run-time
-# dependencies come from the extracted loader.
 if [[ ! -f "$LOCAL/melonloader/MelonLoader/0Harmony.dll" ]]; then
   rm -rf "$LOCAL/melonloader.part"
   unzip -q "$LOCAL/downloads/MelonLoader.x64.zip" -d "$LOCAL/melonloader.part"
@@ -236,9 +243,6 @@ extract() {  # extract URL SHA256 DIR: a tarball whose top directory is DIR, int
 }
 UV=uv
 if ((MACOS)); then
-  extract "$MONO_MACOS_URL" "$MONO_MACOS_SHA256" mono-x86_64
-  # uv and the Python it installs stay in .local, and uv never runs the
-  # Mac's /usr/bin/python3, which asks to install the Command Line Tools.
   if [[ ! -x "$LOCAL/uv/uv" ]]; then
     fetch "$UV_MACOS_URL" "$LOCAL/downloads/uv-aarch64-apple-darwin.tar.gz" "$UV_MACOS_SHA256"
     mkdir -p "$LOCAL/uv"
@@ -275,7 +279,6 @@ if ((PLAY && MACOS)); then
     say "  have .local/dxvk-macos"
   fi
 elif ((PLAY)); then
-  # Any DXVK already in .local/dxvk is kept.
   if [[ ! -f "$LOCAL/dxvk/x86_64-windows/d3d11.dll" ]]; then
     fetch "$DXVK_URL" "$LOCAL/downloads/dxvk-$DXVK_VERSION.tar.gz" "$DXVK_SHA256"
     rm -rf "$LOCAL/dxvk.part"
@@ -293,10 +296,7 @@ fi
 if ((PLAY || (MACOS && PREBUILT))); then
   step "Python environment for the backend (.venv)"
   if ((MACOS)); then
-    # A pinned version, which uv downloads if this Mac lacks it.
     [[ -x "$ROOT/.venv/bin/python" ]] || "$UV" venv --quiet --python 3.12 "$ROOT/.venv"
-  # The Linux sandbox (run-local.sh) hides /home, /opt and /tmp, so the
-  # backend's interpreter must be the system one under /usr.
   elif [[ "$(readlink -f "$ROOT/.venv/bin/python" 2>/dev/null)" != /usr/* ]]; then
     rm -rf "$ROOT/.venv"
     uv venv --quiet --python /usr/bin/python3 "$ROOT/.venv"
@@ -308,6 +308,8 @@ fi
 PY=python3
 [[ -x "$ROOT/.venv/bin/python" ]] && PY="$ROOT/.venv/bin/python"
 if ((PREBUILT)); then
+  step "Search worker dependencies"
+  "$PY" "$ROOT/scripts/host_core_deps.py"
   step "Card data from your client"
   "$PY" "$ROOT/scripts/install-card-data.py" --client "$CLIENT" --out "$LOCAL/runtime-cards"
 else
@@ -316,8 +318,6 @@ else
 fi
 
 step "Decks from your client (.runtime/decks)"
-# CDPR's own deck definitions: the seven Practice opponents and the client's
-# low-level decks. They stay out of Git, so each checkout reads them here.
 if compgen -G "$ROOT/.runtime/decks/practice/*.json" >/dev/null \
    && [[ $(ls "$ROOT/.runtime/decks/practice"/*.json | wc -l) -eq 7 ]]; then
   say "  have the 7 Practice decks"

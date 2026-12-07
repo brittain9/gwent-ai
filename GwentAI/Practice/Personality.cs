@@ -360,8 +360,7 @@ namespace GwentAI.Practice
             return !string.IsNullOrEmpty(name) && name != Mixed && !NoneNames.Contains(name) && Profiles.All(profile => profile.Name != name);
         }
 
-        // The profiles' names, in table order: a rival (a named recurring
-        // opponent) pins one of them, and Choose finds it.
+        // The profiles' names, in table order; Choose finds each of them.
         public static string[] Names => Profiles.Select(profile => profile.Name).ToArray();
 
         // The profile for a game given both settings: GWENT_AI_EMOTES=0
@@ -707,7 +706,7 @@ namespace GwentAI.Practice
         // now: the game's time, for the log. The seconds its search start
         // waited for an emote (Holds) count as part of the pause, and the
         // wait is consumed here (LastWaited keeps it for the record).
-        public double Pause(Pace kind, double elapsed, double floor, double max, double fallback, double now)
+        public double Pause(Pace kind, double elapsed, double floor, double max, double fallback, double now, bool nonStacking = false)
         {
             double waited = m_Waited + (m_HoldStart.HasValue ? Math.Max(0, now - m_HoldStart.Value) : 0);
             m_Waited = 0;
@@ -721,6 +720,11 @@ namespace GwentAI.Practice
             else if (kind == Pace.Instant)
             {
                 shown = Math.Max(elapsed, Kind.InstantPause.Draw(m_Pace()) - waited);
+            }
+            else if (nonStacking)
+            {
+                double targetPace = Math.Max(0, Kind.InstantPause.Draw(m_Pace()) - waited);
+                shown = Math.Max(elapsed, targetPace);
             }
             else
             {

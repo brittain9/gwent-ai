@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using GwentGameplay;
 
@@ -8,16 +9,33 @@ namespace GwentAI.Practice
     // set before the game deals it.
     public static partial class DealModes
     {
-        // Sets the AI seat's deck for a new Practice game and returns the
-        // record's name of the deal. roster deals from the population when
-        // rosterDecks (a roster is installed and GWENT_PRACTICE_DECKS is not
-        // practice), with the draw Practice always made: one Roster.Draw from
-        // random, locked; otherwise, or when no deck qualifies, the client's
-        // Practice deck stays. mirror and surprise never draw for roster.
-        // random is Practice's own generator; player, the local profile's name;
-        // taste, a rival's deck family for the roster draw (null: any).
+        public static string DealRankedDeck(GameController game, EPlayerId human, Roster roster, Random random,
+                                            string player, RankedOpponent opponent, HashSet<string> developmentDecks, Action<string> log)
+        {
+            DeckSpec drawn;
+            lock (random)
+            {
+                drawn = roster.DrawRanked(random, player, opponent, developmentDecks);
+            }
+            if (drawn == null)
+            {
+                log($"Ranked AI deck: no eligible {opponent.Name} roster decks; the client's Practice deck plays");
+                return ClientDeal;
+            }
+            EPlayerId ai = game.PlayerManager.GetOpponentPlayerId(human);
+            game.GameInstance.Settings.GetPlayerSettings(ai).Deck = drawn.ToBattleDeck();
+            log($"Ranked AI deck: {drawn.Name} ({drawn.Tier ?? drawn.Kind})");
+            return RankedDeal;
+        }
+
+        // Sets the AI seat's deck for a new Practice/Casual game and returns the
+        // record's name of the deal. Mirror copies the human's deck card for card;
+        // every other mode draws from the installed roster via Roster.DrawForMode
+        // (faction-balanced, never repeating the previous deck when >1 is eligible,
+        // strictly excluding low/tutorial decks in competitive tiers). Falls back to
+        // the client's Practice deck when no roster is installed or eligible.
         public static string DealAiDeck(DealMode mode, GameController game, EPlayerId human, Roster roster, bool rosterDecks, System.Random random,
-                                        string player, Action<string> log, Func<DeckSpec, bool> taste = null)
+                                        string player, Action<string> log)
         {
             EPlayerId ai = game.PlayerManager.GetOpponentPlayerId(human);
             if (mode == DealMode.Mirror)
@@ -30,43 +48,24 @@ namespace GwentAI.Practice
                 log($"Practice AI deck: {mine.Name} (mirror: your own deck)");
                 return MirrorDeal;
             }
-            if (mode == DealMode.Surprise)
-            {
-                int index;
-                lock (random)
-                {
-                    index = Surprise(roster.Decks.Select(deck => deck.Faction).ToList(), random);
-                }
-                if (index < 0)
-                {
-                    log("Practice AI deck: no roster to surprise you from; the client's Practice deck plays");
-                    return ClientDeal;
-                }
-                DeckSpec chosen = roster.Decks[index];
-                game.GameInstance.Settings.GetPlayerSettings(ai).Deck = chosen.ToBattleDeck();
-                log($"Practice AI deck: {chosen.Name} ({chosen.Kind}; surprise: any roster deck)");
-                return SurpriseDeal;
-            }
-            if (!rosterDecks)
+            if (!rosterDecks && mode != DealMode.All)
             {
                 return ClientDeal;
             }
-            // The AI's opponent deck from the population, in place of
-            // the client's Practice deck, before the game deals it.
-            // The human deck's faction: a variant made against it (DeckSpec.Versus) may be dealt.
             string humanFaction = game.GameInstance.Settings.GetPlayerSettings(human).Deck?.FactionId.ToString();
             DeckSpec drawn;
             lock (random)
             {
-                drawn = roster.Draw(random, player, taste, humanFaction);
+                drawn = roster.DrawForMode(mode, random, player, humanFaction);
             }
             if (drawn == null)
             {
+                log($"Practice AI deck: no eligible roster decks for deal {Name(mode)}; the client's Practice deck plays");
                 return ClientDeal;
             }
             game.GameInstance.Settings.GetPlayerSettings(ai).Deck = drawn.ToBattleDeck();
-            log($"Practice AI deck: {drawn.Name} ({drawn.Kind})");
-            return RosterDeal;
+            log($"Practice AI deck: {drawn.Name} ({drawn.Tier ?? drawn.Kind}; deal {Name(mode)})");
+            return Name(mode);
         }
     }
 }

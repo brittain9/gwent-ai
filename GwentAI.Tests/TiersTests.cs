@@ -24,24 +24,31 @@ namespace GwentAI.Tests
         }
 
         [Fact]
-        public void HardIsTodaysFormUnchanged()
+        public void HardUsesTheFullClockAndAtLeastOneHundredThousandSimulations()
         {
-            Assert.Equal(Practice, Tiers.Apply(Tiers.Hard, Practice));
-            TierBudget other = new TierBudget { ThinkMs = 10000, Iterations = 7, Extend = 2, RootSample = 0 };
+            TierBudget full = Tiers.Apply(Tiers.Hard, Practice);
+            Assert.Equal(Practice.ThinkMs, full.ThinkMs);
+            Assert.Equal(100000, full.Iterations);
+            Assert.Equal(0, full.RootSample);
+            TierBudget sampled = Practice;
+            sampled.RootSample = 1;
+            Assert.Equal(0, Tiers.Apply(Tiers.Hard, sampled).RootSample);
+            TierBudget other = new TierBudget { ThinkMs = 10000, Iterations = 200000, Extend = 2, RootSample = 0 };
             Assert.Equal(other, Tiers.Apply(Tiers.Hard, other));
         }
 
         [Fact]
         public void TheNamesParseAndAnUnknownOneIsRefused()
         {
-            Assert.Equal(new[] { "easy", "normal", "hard", "impossible" }, Tiers.All.Select(tier => tier.Name));
+            Assert.Equal(new[] { "easy", "medium", "hard" }, Tiers.All.Select(tier => tier.Name));
             foreach (Tier tier in Tiers.All)
             {
                 Assert.Same(tier, Tiers.Parse(tier.Name));
                 Assert.Same(tier, Tiers.Parse(" " + tier.Name.ToUpperInvariant() + " "));
             }
-            ArgumentException refused = Assert.Throws<ArgumentException>(() => Tiers.Parse("medium"));
-            Assert.Contains("easy, normal, hard, impossible", refused.Message);
+            Assert.Throws<ArgumentException>(() => Tiers.Parse("impossible"));
+            ArgumentException refused = Assert.Throws<ArgumentException>(() => Tiers.Parse("unknown"));
+            Assert.Contains("easy, medium, hard", refused.Message);
         }
 
         // The budgets the client integration states, at the 20 s base clock.
@@ -50,17 +57,12 @@ namespace GwentAI.Tests
         {
             TierBudget easy = Tiers.Apply(Tiers.Easy, Practice);
             Assert.Equal(new TierBudget { ThinkMs = 3000, Iterations = 200, Extend = 1.5, RootSample = 1 }, easy);
-            TierBudget normal = Tiers.Apply(Tiers.Normal, Practice);
-            Assert.Equal(new TierBudget { ThinkMs = 6000, Iterations = 500, Extend = 1.5, RootSample = 0 }, normal);
-            TierBudget impossible = Tiers.Apply(Tiers.Impossible, Practice);
-            Assert.Equal(new TierBudget { ThinkMs = 25000, Iterations = 100000, Extend = 1.2, RootSample = 0 }, impossible);
-            // Open plays stay within 30 s at the base clock; settled ones stop from half the budget.
-            Assert.Equal(30000, impossible.ThinkMs * impossible.Extend, 6);
-            Assert.True(Tiers.Impossible.NativeWorkers);
-            Assert.False(Tiers.Hard.NativeWorkers);
+            TierBudget medium = Tiers.Apply(Tiers.Medium, Practice);
+            Assert.Equal(new TierBudget { ThinkMs = 6000, Iterations = 500, Extend = 1.5, RootSample = 0 }, medium);
+
         }
 
-        // The tiers are ordered: more search from Easy to Impossible, and only Easy samples.
+        // The tiers are ordered: more search from Easy to Hard, and only Easy samples.
         [Fact]
         public void TheTiersAreOrdered()
         {
@@ -70,18 +72,17 @@ namespace GwentAI.Tests
                 Assert.True(budgets[i].Iterations >= budgets[i - 1].Iterations);
                 Assert.True(budgets[i].ThinkMs >= budgets[i - 1].ThinkMs);
             }
-            Assert.Equal(new[] { true, false, false, false }, Tiers.All.Select(tier => tier.RootSample > 0));
+            Assert.Equal(new[] { true, false, false }, Tiers.All.Select(tier => tier.RootSample > 0));
         }
 
-        // The clock follows Practice's: a 10 s base gives Normal 3 s, at the
+        // The clock follows Practice's: a 10 s base gives Medium 3 s, at the
         // start (GWENT_AI_THINK_MS) and when the settings page moves the base.
         [Fact]
         public void TheClockScalesWithPracticesBase()
         {
             TierBudget tenSeconds = new TierBudget { ThinkMs = 10000, Iterations = 50000, Extend = 1.5 };
-            Assert.Equal(3000, Tiers.Apply(Tiers.Normal, tenSeconds).ThinkMs);
-            Assert.Equal(12500, Tiers.Apply(Tiers.Impossible, tenSeconds).ThinkMs);
-            Assert.Equal(3000, Tiers.Clock(Tiers.Normal, 10000));
+            Assert.Equal(3000, Tiers.Apply(Tiers.Medium, tenSeconds).ThinkMs);
+            Assert.Equal(3000, Tiers.Clock(Tiers.Medium, 10000));
             Assert.Equal(10000, Tiers.Clock(Tiers.Hard, 10000));
             Assert.Equal(10000, Tiers.Clock(null, 10000));
         }
@@ -89,8 +90,8 @@ namespace GwentAI.Tests
         [Fact]
         public void EachTierWearsItsOwnPersonalityUnlessOneIsSet()
         {
-            Assert.Equal(new[] { "friendly", "polite", "quiet", "cocky" }, Tiers.All.Select(tier => tier.Personality));
-            Assert.Equal(4, Tiers.All.Select(tier => tier.Personality).Distinct().Count());
+            Assert.Equal(new[] { "friendly", "polite", "quiet" }, Tiers.All.Select(tier => tier.Personality));
+            Assert.Equal(3, Tiers.All.Select(tier => tier.Personality).Distinct().Count());
             // A name Personality does not know would leave the tier without one, unseen.
             Assert.All(Tiers.All, tier => Assert.Contains(tier.Personality, Personality.Names));
             Assert.Equal("friendly", Tiers.PersonalityFor(Tiers.Easy, null));
@@ -107,8 +108,8 @@ namespace GwentAI.Tests
                 Environment.SetEnvironmentVariable(Personality.Variable, null);
                 Assert.Null(Tiers.WearPersonality(null));
                 Assert.Null(Environment.GetEnvironmentVariable(Personality.Variable));
-                Assert.Equal("cocky", Tiers.WearPersonality(Tiers.Impossible));
-                Assert.Equal("cocky", Environment.GetEnvironmentVariable(Personality.Variable));
+                Assert.Equal("quiet", Tiers.WearPersonality(Tiers.Hard));
+                Assert.Equal("quiet", Environment.GetEnvironmentVariable(Personality.Variable));
                 Environment.SetEnvironmentVariable(Personality.Variable, "polite");
                 Assert.Equal("polite", Tiers.WearPersonality(Tiers.Easy));
                 Assert.Equal("polite", Environment.GetEnvironmentVariable(Personality.Variable));
@@ -117,19 +118,6 @@ namespace GwentAI.Tests
             {
                 Environment.SetEnvironmentVariable(Personality.Variable, before);
             }
-        }
-
-        // The rivals' ladder counts only full-strength roster games.
-        [Fact]
-        public void RivalsPlayOnlyFullStrengthRosterGames()
-        {
-            Assert.True(Tiers.RivalsPlay(null, DealMode.Roster));
-            Assert.True(Tiers.RivalsPlay(Tiers.Hard, DealMode.Roster));
-            Assert.True(Tiers.RivalsPlay(Tiers.Impossible, DealMode.Roster));
-            Assert.False(Tiers.RivalsPlay(Tiers.Easy, DealMode.Roster));
-            Assert.False(Tiers.RivalsPlay(Tiers.Normal, DealMode.Roster));
-            Assert.False(Tiers.RivalsPlay(null, DealMode.Mirror));
-            Assert.False(Tiers.RivalsPlay(Tiers.Hard, DealMode.Surprise));
         }
     }
 }

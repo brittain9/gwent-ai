@@ -1,30 +1,36 @@
 # macOS
 
-Earlier releases were tested on Apple silicon (macOS 26). The complete
-0.5.0 release has not been checked on macOS. Intel Macs remain untested. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-and extract it beside your [client](client.md), as `gwent-ai/` and `client/`.
+Earlier releases were tested on Apple silicon (macOS 26); the complete `1.0.0`
+release has not yet been verified end-to-end on macOS. Intel Macs are untested.
+
+[Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
+(`gwent-ai-v1.0.0.zip`) and extract it beside your [client](client.md) as
+`gwent-ai/` and `client/`.
 
 ## Prerequisites
 
-Only Rosetta 2, which runs Wine and the game:
+Install two things once:
+
+1. **Native arm64 `.NET 10` runtime** (for the neural search worker): download
+   from [dotnet.microsoft.com/download/dotnet/10.0](https://dotnet.microsoft.com/download/dotnet/10.0)
+   (or `brew install --cask dotnet-sdk` if you plan to build from source).
+2. **Rosetta 2** (for Wine and the 64-bit Windows game client):
 
 ```sh
 softwareupdate --install-rosetta --agree-to-license
 ```
 
-Setup downloads everything else into `.local/` and checks each file's
-SHA-256. It installs no system packages and never asks for root:
+Setup downloads everything else into `.local/` and verifies every SHA-256
+digest—no Homebrew packages and no `sudo` required for the prebuilt download:
 
-- Mono 6.14.1 for the search workers, prebuilt as x86_64. The workers must
-  do floating-point arithmetic exactly as the client does, and native arm64
-  Mono cannot. Built by `platform/macos/build-mono.sh`.
-- nginx 1.30.5 with OpenSSL and PCRE2 linked in. Built by
-  `platform/macos/build-nginx.sh`.
-- uv, and the Python 3.12 it installs.
-- Wine 11.0 from [Gcenx's macOS builds](https://github.com/Gcenx/macOS_Wine_builds),
-  with MoltenVK, and [DXVK for macOS](https://github.com/Gcenx/DXVK-macOS)
-  for Direct3D 11.
-- MelonLoader 0.5.7.
+- `nginx` 1.30.5 (arm64, built by `platform/macos/build-nginx.sh` and attached
+  to the release).
+- `uv` and a managed Python 3.12 for the local server.
+- Wine 11.0 ([Gcenx's macOS builds](https://github.com/Gcenx/macOS_Wine_builds))
+  and [DXVK for macOS](https://github.com/Gcenx/DXVK-macOS) (Direct3D 11 over
+  MoltenVK).
+- MelonLoader 0.5.7 and the `.NET 10` worker's pinned NuGet packages (including
+  ONNX Runtime).
 
 ## Install and play
 
@@ -35,67 +41,53 @@ scripts/setup.sh --play --prebuilt
 scripts/run-local.sh
 ```
 
-Setup takes about a minute plus the downloads (about 350 MB). It derives
-the card data from your client and installs the AI, roster and card data
-into it. Choose **Single-player, then Practice**. Close the game to stop
-the session. Setup prints `card table: sha256 db0dbb0424c3e29b`; the same
-value means your client matches the one the AI was measured with.
+Setup derives card data from your client and installs the mod, roster and card
+data into it, printing `card table: sha256 db0dbb0424c3e29b`. Choose
+**Single-player → Practice** (or **Arena**), and close the game to stop the
+session.
 
-The game uses the display's full pixel size. Options such as `--windowed`,
-`--stock-ai` and `--workers N` work as on [Linux](linux.md).
-To update, keep the existing client and back up its saves. Extract the new
-release into a separate folder, then run its setup. Keep the previous
-folder until the update works; local progress and settings are not
-automatically imported. See [updating safely](options.md#updating-safely).
+### Turn premium cards off
 
-## Turn premium cards off
+On macOS, animated premium cards show their frame, power and effects, but no
+card art (Metal lacks transform feedback required by the client's premium
+shader). Open the game's **Settings** and turn **Premium cards** off so every
+card shows its standard art cleanly.
 
-On macOS, premium (animated) cards show their frame, numbers and effects,
-but not their art. In the game, open **Settings** and turn premium cards
-off: every card then shows its standard art. The cause is the Mac's
-graphics: the game's Direct3D 11 runs on Metal through DXVK and MoltenVK,
-and Metal has no transform feedback, which premium animations need. Cards
-play correctly either way.
+### Power, display and settings
 
-## Settings and new features
-
-Emotes and Arena are on by default. Press **F9 between games** to change
-available settings. New optional features include difficulty levels,
-mirror decks, coach hints, opponent profiles, personalities, recurring
-rivals, local Casual games and good-game exchanges.
-
-Arena still drafts randomly by default. Select **Scored** or **Learned**
-on the settings page for a rated drafter. The end-of-run rewards screen
-remains incomplete; restart the client for the next ticket.
-
-See [Playing and features](playing.md) for enable commands and limits,
-and [Options](options.md) for defaults. The new features have not all been
-checked on macOS or Windows.
+- By default, macOS sessions cap foreground frame rate at 60 FPS (30 in menus,
+  10 unfocused) and turn MSAA off on Retina. Pass `--eco` for quieter fans and
+  longer battery life (40 FPS, 2:1 non-Retina scaling, low-power DXVK/Unity),
+  or tune with `--fps N` and `--no-retina` / `--retina`.
+- The download starts on the **Fast (512 simulations)** search budget. Press
+  **F9 between games** (or open **Settings → Mod**) to adjust the search
+  budget, opponent deck filters, emotes, opponent profiles, Coach, or Arena
+  drafting. See [Playing and features](playing.md) and [Options](options.md).
+- To update safely, extract the new release into a separate folder beside the
+  same client and run setup; see [Updating safely](options.md#updating-safely).
 
 ## Build from source
 
-Install the Xcode Command Line Tools (`xcode-select --install`), Python
-3.10+ and uv, and `brew install --cask dotnet-sdk` and `brew install mingw-w64`.
-Run `scripts/setup.sh --play` without `--prebuilt`, then `scripts/run-local.sh`. After changing source, run
-`scripts/build-local.sh` and `scripts/prepare-local.py` again.
+Install Xcode Command Line Tools (`xcode-select --install`), Python 3.10+,
+`uv`, `brew install --cask dotnet-sdk`, and `brew install mingw-w64`. Then run
+`scripts/setup.sh --play` (without `--prebuilt`) and `scripts/run-local.sh`.
+After code changes, run `scripts/build-local.sh` and
+`scripts/prepare-local.py`.
 
 ## Isolation
 
-macOS has no unprivileged network namespaces, so `run-local.sh` uses the
-system's kernel sandbox (`sandbox-exec`) on the server, nginx, Wine and
-everything they start: loopback networking only, writes only to `.runtime`
-and the client, no root and no system setting changes. A small library
-loaded into every Wine process resolves the GOG service names to
-127.0.0.1, where nginx listens on port 10443.
+`run-local.sh` confines the local server, nginx, Wine and helper processes with
+macOS's kernel sandbox (`sandbox-exec`, `platform/macos/session.sb`): loopback
+networking only, writes restricted to `.runtime`, `data/human-games` and
+`client`, no root and no system configuration changes. `session_net.dylib`
+routes GOG hostnames inside Wine to `127.0.0.1:10443`.
 
-Differences from Linux: the session shares the Mac's loopback, so other
-programs on the Mac can reach the server's ports, and the session refuses
-to start if one of its ports (10443, 7777, 8443–8447, 9977) is already in
-use. The sandbox limits writes, not reads: the client could read your
-files. As on Linux, this is practical isolation, not a guarantee against a
-malicious client, and the server must not be exposed to a network.
+Unlike Linux's private network namespace, macOS shares loopback with the host,
+so the session refuses to start if any required port (`10443`, `7777`,
+`8443–8447`, `9977`) is in use. The sandbox limits writes rather than reads.
 
 ## Logs
 
-As on Linux ([linux.md](linux.md#logs)). The Wine prefix's Unity log is
+Logs live in `.runtime/logs/` (including `search-worker.log`),
+`../client/MelonLoader/Latest.log`, and Unity's log at
 `.runtime/wine/drive_c/users/<you>/AppData/LocalLow/CDProjektRED/Gwent/output_log.txt`.

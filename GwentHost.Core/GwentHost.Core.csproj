@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The headless host on .NET (CoreCLR) instead of Mono: the same host
-       sources and the same GwentAI.dll the Mono host runs, with the engine
-       loaded by EngineLoader. -->
+  <!-- The headless host on .NET 10: runs the neural ONNX search worker and
+       deck validation against the game's own engine assemblies loaded by EngineLoader. -->
   <PropertyGroup>
     <DebugType>none</DebugType>
     <OutputType>Exe</OutputType>
@@ -29,14 +28,8 @@
          DOTNET_TieredPGO=1 would bring the bypass back. -->
     <TieredCompilation>false</TieredCompilation>
     <TieredPGO>false</TieredPGO>
+    <V2OrtProvider Condition="'$(V2OrtProvider)' == ''">cpu</V2OrtProvider>
   </PropertyGroup>
-  <ItemGroup>
-    <!-- Every source file of GwentHost, the way GwentHost.csproj compiles its own folder
-         (the default *.cs glob). A hand-kept list let this project fall behind twice
-         (623656a3, FaceDownSelfTest.cs in ed4c9ec3): a file missing here breaks this build,
-         and build-local.sh then leaves no dist/host-core. -->
-    <Compile Include="../GwentHost/*.cs" />
-  </ItemGroup>
   <ItemGroup>
     <!-- The engine compiles against the client's assemblies and loads from
          the client at run time (EngineLoader). -->
@@ -57,5 +50,10 @@
     <!-- The client's Newtonsoft.Json checks ReflectionPermission (a no-op
          on .NET) before it compiles its serializers. -->
     <PackageReference Include="System.Security.Permissions" Version="10.0.0" />
+    <!-- Clean-room ONNX Runtime inference for the V2 neural search worker
+         (CPU + CoreML by default; pass -p:V2OrtProvider=cuda or directml/dml for GPU builds). -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" Condition="'$(V2OrtProvider)' == 'cpu' or '$(V2OrtProvider)' == 'coreml'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="1.20.1" Condition="'$(V2OrtProvider)' == 'cuda'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.20.1" Condition="'$(V2OrtProvider)' == 'directml' or '$(V2OrtProvider)' == 'dml'" />
   </ItemGroup>
 </Project>

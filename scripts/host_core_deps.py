@@ -57,7 +57,7 @@ def packages(deps):
         for file in entry.get("runtime", {}):
             files[file] = PurePosixPath(file).name                # lib/<tfm>/X.dll -> X.dll
         for file, details in entry.get("runtimeTargets", {}).items():
-            if details.get("assetType") == "runtime":
+            if details.get("assetType") in {"runtime", "native"}:
                 files[file] = file                                # runtimes/<rid>/... keeps its path
         result.append((name, version, sha512[len("sha512-"):], files))
     return result

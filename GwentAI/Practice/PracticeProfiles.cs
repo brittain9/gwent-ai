@@ -64,34 +64,6 @@ namespace GwentAI.Practice
             }
         }
 
-        // A rival's look (Rivals.Look): its handle, level and its own avatar,
-        // border and title, whatever GWENT_AI_PROFILES says; null when the
-        // look could not be applied (the stock look then stays).
-        public static Profiles.Look Apply(GameController game, EPlayerId human, Rivals.Rival rival, Action<string> log)
-        {
-            try
-            {
-                Profiles.Catalog catalog = Catalog(log);
-                if (catalog == null)
-                {
-                    return null;
-                }
-                EPlayerId ai = game.PlayerManager.GetOpponentPlayerId(human);
-                Player seat = game.PlayerManager.GetPlayer(ai);
-                PlayerInfo mine = game.PlayerManager.GetPlayer(human).Info;
-                RankedInfoHolder ranks = Singleton<RankedInfoHolder>.Instance;
-                ProfileManager profile = Singleton<ProfileManager>.Instance;
-                int maxRank = ranks == null || profile == null || profile.CurrentSeason == null ? -1 : ranks.GetMaxRankNumber();
-                Profiles.Look look = Rivals.Look(rival, catalog, mine?.Level ?? 1, mine?.Rank ?? -1, maxRank);
-                return Wear(game, ai, seat, look, log) ? look : null;
-            }
-            catch (Exception ex)
-            {
-                log($"Practice AI profile for the rival {rival.Name} failed (the stock look stays): " + ex);
-                return null;
-            }
-        }
-
         // Puts the look on the AI's seat; false when one of its ids is not in the client.
         private static bool Wear(GameController game, EPlayerId ai, Player seat, Profiles.Look look, Action<string> log)
         {

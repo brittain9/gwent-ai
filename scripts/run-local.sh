@@ -2,20 +2,13 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [[ -x "$ROOT/.venv/bin/python" ]] || { echo 'run-local: no .venv; run scripts/setup.sh --play' >&2; exit 1; }
-# Load saved settings before the per-session defaults. F9 between games opens
-# the settings page and saves changes for the next game or session.
 source "$ROOT/scripts/lib/playtest-env.sh"
 playtest_env "$ROOT"
-# Settled moves stop at half the budget; unresolved moves may use 1.5 times it.
-export GWENT_AI_THINK_MS="${GWENT_AI_THINK_MS:-20000}"
-# Emotes and Arena are on unless saved settings or the environment disable them.
+# Emotes and Arena are on unless the saved settings turn them off.
 export GWENT_AI_EMOTES="${GWENT_AI_EMOTES:-1}"
 export GWENT_AI_ARENA="${GWENT_AI_ARENA:-1}"
 # The opponent's human look (name, avatar, border, title) is off unless set to 1.
 export GWENT_AI_PROFILES="${GWENT_AI_PROFILES:-0}"
-# Use matching .NET workers when available; downloaded releases use Mono.
-# An explicit runtime selection remains strict.
-export GWENT_WORKER_RUNTIME="${GWENT_WORKER_RUNTIME:-auto}"
 
 # Practice games are recorded in data/human-games; the sandbox needs the directory.
 mkdir -p "$ROOT/data/human-games"
@@ -24,8 +17,15 @@ mkdir -p "$ROOT/data/human-games"
 export GWENT_SESSION_PROGRAM="${GWENT_SESSION_PROGRAM:-scripts/local_session.py}"
 
 if [[ "$(uname -s)" == Darwin ]]; then
-    # Wine: GWENT_WINE_ROOT, else the build setup.sh extracted to .local.
-    WINE_ROOT="${GWENT_WINE_ROOT:-$ROOT/.local/wine-macos}"
+    # Wine: GWENT_WINE_ROOT, else a local msync/crossover build if present, else .local/wine-macos.
+    if [[ -n "${GWENT_WINE_ROOT:-}" ]]; then
+        WINE_ROOT="$GWENT_WINE_ROOT"
+    elif [[ -x "$ROOT/.local/wine-crossover-macos/bin/wine" ]]; then
+        WINE_ROOT="$ROOT/.local/wine-crossover-macos"
+        export GWENT_WINE_MSYNC="${GWENT_WINE_MSYNC:-1}"
+    else
+        WINE_ROOT="$ROOT/.local/wine-macos"
+    fi
     [[ -x "$WINE_ROOT/bin/wine" ]] || { echo "run-local: no Wine at $WINE_ROOT; run scripts/setup.sh --play" >&2; exit 1; }
     [[ -f "$ROOT/dist/session_net.dylib" ]] || { echo 'run-local: no dist/session_net.dylib; run scripts/build-local.sh' >&2; exit 1; }
     if [[ -n "${GWENT_EPHEMERAL:-}" ]]; then
@@ -62,11 +62,6 @@ export GWENT_PROJECT_ROOT="$ROOT"
 # All network and hostname changes are confined to child namespaces.
 # GWENT_EPHEMERAL=1 keeps every write out of the tree, except to the directories
 # in GWENT_EPHEMERAL_KEEP (separated by colons).
-# An optional local hook, started with the session.
-if [[ -x "$ROOT/.runtime/hooks/session-start" ]]; then
-    nohup "$ROOT/.runtime/hooks/session-start" >> "$ROOT/.runtime/hooks/session-start.out" 2>&1 &
-fi
-
 exec unshare --user --map-root-user --net bash -c '
     set -euo pipefail
     ip link set lo up
@@ -107,6 +102,15 @@ exec unshare --user --map-root-user --net bash -c '
         host=/run/host
         hide_host=(--tmpfs "$host")
     fi
+    # On distros like Arch/Omarchy, /etc/nsswitch.conf puts `resolve` before `files`,
+    # letting libnss_resolve bypass our bound /etc/hosts via the host systemd-resolved
+    # socket and return public IPs inside the loopback-only namespace. Bind a copy with
+    # `hosts: files dns` so every *.gog.com lookup resolves to 127.0.0.1.
+    nss_mounts=()
+    if [[ -r /etc/nsswitch.conf ]]; then
+        sed "s/^hosts:.*/hosts: files dns/" /etc/nsswitch.conf > "$GWENT_PROJECT_ROOT/.runtime/nsswitch.conf"
+        nss_mounts=(--ro-bind "$GWENT_PROJECT_ROOT/.runtime/nsswitch.conf" "$(bind_target /etc/nsswitch.conf "$host")")
+    fi
     exec bwrap --ro-bind / / --dev-bind /dev /dev --tmpfs "$(readlink -f /home)" --tmpfs /opt --tmpfs /tmp \
       "${hide_host[@]}" \
       --ro-bind /tmp/.X11-unix /tmp/.X11-unix \
@@ -115,6 +119,7 @@ exec unshare --user --map-root-user --net bash -c '
       --ro-bind "$GWENT_WINE_ROOT" /opt/gwent-wine \
       --ro-bind "$GWENT_PROJECT_ROOT/.runtime/hosts" "$(bind_target /etc/hosts "$host")" \
       --ro-bind "$GWENT_PROJECT_ROOT/.runtime/resolv.conf" "$(bind_target /etc/resolv.conf "$host")" \
+      "${nss_mounts[@]}" \
       --unshare-pid --proc /proc --cap-add CAP_NET_BIND_SERVICE --die-with-parent \
       --setenv HOME "$GWENT_PROJECT_ROOT/.runtime/home" \
       --setenv WINEPREFIX "$GWENT_PROJECT_ROOT/.runtime/wine" \
