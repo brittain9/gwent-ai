@@ -19,7 +19,7 @@ Open a new PowerShell window afterwards so `python` and `dotnet` are on `PATH`.
 ## Install
 
 1. [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-   (`gwent-ai-v1.0.1.zip`) and extract it beside `client`:
+   (`gwent-ai-v1.0.2.zip`) and extract it beside `client`:
 
 ```text
 Games\Gwent\

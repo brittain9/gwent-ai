@@ -5,10 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -203,8 +201,7 @@ namespace GwentHost.V2
     /// <summary>
     /// Clean-room ONNX Runtime inference wrapper for the V2 Gwent2018Transformer ensemble
     /// (v2_ensemble.onnx + v2_midturn.onnx). Automatically probes GPU execution providers
-    /// (CUDA -> DirectML -> CoreML MLProgram with static-shape buckets on macOS) and falls
-    /// back cleanly to multi-threaded CPU.
+    /// (CUDA -> DirectML -> CoreML) and falls back cleanly to multi-threaded CPU.
     /// </summary>
     public sealed class V2OnnxModel : IDisposable
     {
@@ -220,150 +217,16 @@ namespace GwentHost.V2
         private static readonly string[] s_LeafPrivOnlyOutputs = { "policy_logits", "priv_v" };
         private static readonly string[] s_MidturnPolicyOutput = { "policy_logits" };
 
-        private sealed class StaticCoreMlBucket : IDisposable
-        {
-            public readonly string Key;
-            public readonly bool IsMidturn;
-            public readonly string ModelPath;
-            public readonly string CacheDir;
-            public readonly int B;
-            public readonly int E;
-            public readonly int A;
-            public readonly int PH;
-            public readonly double EstMs;
-            public readonly bool Prewarm;
-            public readonly string SymB;
-            public readonly string SymE;
-            public readonly string SymA;
-            public readonly string SymPH;
-            public volatile InferenceSession Session;
-            public volatile bool Failed;
-            public int Queued;
-            public readonly object CompileLock = new object();
-
-            public StaticCoreMlBucket(string key, bool isMidturn, string modelPath, string cacheDir,
-                int b, int e, int a, int ph, double estMs, bool prewarm,
-                string symB, string symE, string symA, string symPH)
-            {
-                Key = key;
-                IsMidturn = isMidturn;
-                ModelPath = modelPath;
-                CacheDir = cacheDir;
-                B = b;
-                E = e;
-                A = a;
-                PH = ph;
-                EstMs = estMs;
-                Prewarm = prewarm;
-                SymB = symB;
-                SymE = symE;
-                SymA = symA;
-                SymPH = symPH;
-            }
-
-            public bool Fits(int e, int a, int ph) => e <= E && a <= A && ph <= PH;
-
-            public double EstimatedCost(int b)
-            {
-                int chunks = (b + B - 1) / B;
-                return chunks * EstMs;
-            }
-
-            public bool HasDiskCache()
-            {
-                try
-                {
-                    return Directory.Exists(CacheDir) && Directory.EnumerateDirectories(CacheDir).Any();
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            public void Dispose()
-            {
-                InferenceSession s = Interlocked.Exchange(ref Session, null);
-                s?.Dispose();
-            }
-        }
-
         private readonly DirectoryInfo m_LocalModels;
-        private readonly bool m_DeleteLocalModels;
         private readonly InferenceSession m_Ensemble;
         private readonly InferenceSession m_Midturn;
         private readonly bool m_MidturnTakesPriv;
         private readonly bool m_MidturnHasFairV;
         private readonly bool m_MidturnHasPrivV;
-        private readonly int m_CpuThreads;
-        private readonly Action<string> m_Log;
-
-        // macOS CoreML MLProgram static-shape accelerator (Apple Silicon ANE/GPU).
-        private readonly StaticCoreMlBucket[] m_EnsembleBuckets;
-        private readonly StaticCoreMlBucket[] m_MidturnBuckets;
-        private readonly V2BatchInputs m_PadScratch = new V2BatchInputs();
-        private readonly object m_CoreMlLock = new object();
-        private readonly Queue<StaticCoreMlBucket> m_CompileQueue = new Queue<StaticCoreMlBucket>();
-        private readonly CancellationTokenSource m_DisposeCts = new CancellationTokenSource();
-        private readonly Thread m_CompilerThread;
-        private int m_ActiveInference;
-        private bool m_Disposed;
-        private readonly bool m_Profile = Environment.GetEnvironmentVariable("GWENT_V2_PROFILE") == "1";
-        private readonly Dictionary<string, (int Calls, int Items, double Ms)> m_Prof = new Dictionary<string, (int, int, double)>();
-
-        internal void ResetProfile()
-        {
-            if (!m_Profile) return;
-            lock (m_Prof) m_Prof.Clear();
-        }
-
-        internal string FormatProfile()
-        {
-            if (!m_Profile) return "";
-            lock (m_Prof)
-            {
-                if (m_Prof.Count == 0) return "";
-                return string.Join(", ", m_Prof.OrderByDescending(kv => kv.Value.Ms)
-                    .Select(kv => $"{kv.Key}:{kv.Value.Calls}c/{kv.Value.Items}b/{kv.Value.Ms:F0}ms"));
-            }
-        }
-
-        private void RecordProfile(string tag, int items, double ms)
-        {
-            if (!m_Profile) return;
-            lock (m_Prof)
-            {
-                m_Prof.TryGetValue(tag, out var cur);
-                m_Prof[tag] = (cur.Calls + 1, cur.Items + items, cur.Ms + ms);
-            }
-        }
 
         public string ProviderName { get; }
         public bool MidturnHasValues => m_MidturnHasFairV && m_MidturnHasPrivV;
         internal V2SearchDefaults SearchDefaults { get; }
-
-        [DllImport("/usr/lib/libSystem.dylib", EntryPoint = "sysctlbyname", CharSet = CharSet.Ansi)]
-        private static extern int SysctlByName(string name, out int value, ref nuint size, IntPtr newp, nuint newlen);
-
-        private static int DetectCpuThreads()
-        {
-            if (OperatingSystem.IsMacOS())
-            {
-                try
-                {
-                    nuint size = (nuint)sizeof(int);
-                    if (SysctlByName("hw.perflevel0.physicalcpu", out int pCores, ref size, IntPtr.Zero, 0) == 0 && pCores >= 2)
-                    {
-                        return Math.Clamp(pCores, 2, 12);
-                    }
-                }
-                catch
-                {
-                    // Fall back to ProcessorCount heuristic below.
-                }
-            }
-            return Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
-        }
 
         public static string ResolveModelDir(string explicitDir)
         {
@@ -391,14 +254,27 @@ namespace GwentHost.V2
             return candidates[0];
         }
 
-        private static string ResolveCoreMlCacheRoot()
+        [DllImport("/usr/lib/libSystem.dylib", EntryPoint = "sysctlbyname", CharSet = CharSet.Ansi)]
+        private static extern int SysctlByName(string name, out int value, ref nuint size, IntPtr newp, nuint newlen);
+
+        private static int DetectCpuThreads()
         {
-            string env = (Environment.GetEnvironmentVariable("GWENT_V2_COREML_CACHE_DIR") ?? "").Trim();
-            if (!string.IsNullOrEmpty(env))
+            if (OperatingSystem.IsMacOS())
             {
-                return env;
+                try
+                {
+                    nuint size = (nuint)sizeof(int);
+                    if (SysctlByName("hw.perflevel0.physicalcpu", out int pCores, ref size, IntPtr.Zero, 0) == 0 && pCores >= 2)
+                    {
+                        return Math.Clamp(pCores, 2, 12);
+                    }
+                }
+                catch
+                {
+                    // Fall back to ProcessorCount heuristic below.
+                }
             }
-            return Path.Combine(Path.GetTempPath(), "gwent-v2-coreml-cache");
+            return Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
         }
 
         public V2OnnxModel(string modelDir, int cpuThreads = 0, Action<string> log = null,
@@ -419,21 +295,11 @@ namespace GwentHost.V2
             {
                 cpuThreads = DetectCpuThreads();
             }
-            m_CpuThreads = cpuThreads;
-            m_Log = log;
-
-            string forced = (Environment.GetEnvironmentVariable("GWENT_V2_ORT_PROVIDER") ?? "").Trim().ToLowerInvariant();
-            bool useCoreMlMlProgram = OperatingSystem.IsMacOS() &&
-                (forced == "" || forced == "coreml" || forced == "coreml-mlprogram");
 
             string metadataPath = Path.Combine(modelDir, "v2_meta.json");
             SearchDefaults = V2SearchDefaults.Load(metadataPath);
             OrtEnv.Instance().DisableTelemetryEvents();
-
-            string cacheKey = null;
-            m_LocalModels = PrepareClientTags(metadataPath, ensPath, midPath, clientTags,
-                persistentCacheRoot: useCoreMlMlProgram ? ResolveCoreMlCacheRoot() : null,
-                out m_DeleteLocalModels, out cacheKey);
+            m_LocalModels = PrepareClientTags(metadataPath, ensPath, midPath, clientTags);
             if (m_LocalModels != null)
             {
                 ensPath = Path.Combine(m_LocalModels.FullName, Path.GetFileName(ensPath));
@@ -441,50 +307,13 @@ namespace GwentHost.V2
             }
             try
             {
-                if (useCoreMlMlProgram)
-                {
-                    // Dynamic CPU sessions start in <200 ms, serve B<=2/B<=3 faster than ANE,
-                    // and cover overflow shapes and warm-up without stalling worker startup.
-                    using SessionOptions ensOpts = BaseOptions(cpuThreads);
-                    m_Ensemble = new InferenceSession(ensPath, ensOpts);
-                    using SessionOptions midOpts = BaseOptions(cpuThreads);
-                    m_Midturn = new InferenceSession(midPath, midOpts);
-                }
-                else
-                {
-                    m_Ensemble = CreateSession(ensPath, cpuThreads, log, out string ensembleProvider);
-                    m_Midturn = CreateSession(midPath, cpuThreads, log, out string midturnProvider);
-                    ProviderName = ensembleProvider == midturnProvider ? ensembleProvider
-                        : $"ensemble {ensembleProvider}, midturn {midturnProvider}";
-                }
-
+                m_Ensemble = CreateSession(ensPath, cpuThreads, log, out string ensembleProvider);
+                m_Midturn = CreateSession(midPath, cpuThreads, log, out string midturnProvider);
                 m_MidturnTakesPriv = m_Midturn.InputMetadata.ContainsKey("priv_hand_ids");
                 m_MidturnHasFairV = m_Midturn.OutputMetadata.ContainsKey("fair_v");
                 m_MidturnHasPrivV = m_Midturn.OutputMetadata.ContainsKey("priv_v");
-
-                if (useCoreMlMlProgram)
-                {
-                    string ortCacheBase = Path.Combine(ResolveCoreMlCacheRoot(), cacheKey ?? ComputeModelKey(ensPath, midPath, "notags"), "ort");
-                    if (TryBuildCoreMlBuckets(ensPath, midPath, ortCacheBase, out m_EnsembleBuckets, out m_MidturnBuckets))
-                    {
-                        ProviderName = "COREML-MLPROGRAM";
-                        m_CompilerThread = new Thread(CoreMlCompileLoop)
-                        {
-                            Name = "GwentCoreMlCompiler",
-                            IsBackground = true,
-                            Priority = ThreadPriority.BelowNormal,
-                        };
-                        m_CompilerThread.Start();
-                        if (Environment.GetEnvironmentVariable("GWENT_V2_COREML_SYNC") != "1")
-                        {
-                            EnqueuePrewarmBuckets();
-                        }
-                    }
-                    else
-                    {
-                        ProviderName = "CPU";
-                    }
-                }
+                ProviderName = ensembleProvider == midturnProvider ? ensembleProvider
+                    : $"ensemble {ensembleProvider}, midturn {midturnProvider}";
             }
             catch
             {
@@ -498,66 +327,9 @@ namespace GwentHost.V2
                 $"midturn_values={MidturnHasValues})");
         }
 
-        private static string ComputeModelKey(string ensemblePath, string midturnPath, string tagsChecksum)
-        {
-            var ensInfo = new FileInfo(ensemblePath);
-            var midInfo = new FileInfo(midturnPath);
-            string desc = $"{tagsChecksum}|{ensInfo.Length}|{ensInfo.LastWriteTimeUtc.Ticks}|{midInfo.Length}|{midInfo.LastWriteTimeUtc.Ticks}";
-            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(desc));
-            return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
-        }
-
-        private static void EnsureCachedFile(string sourcePath, string destPath)
-        {
-            var srcInfo = new FileInfo(sourcePath);
-            if (File.Exists(destPath))
-            {
-                var dstInfo = new FileInfo(destPath);
-                if (dstInfo.Length == srcInfo.Length && dstInfo.LastWriteTimeUtc == srcInfo.LastWriteTimeUtc)
-                {
-                    return;
-                }
-            }
-            string tmp = destPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N")[..6] + ".tmp";
-            try
-            {
-                File.Copy(sourcePath, tmp, overwrite: true);
-                File.SetLastWriteTimeUtc(tmp, srcInfo.LastWriteTimeUtc);
-                File.Move(tmp, destPath, overwrite: true);
-            }
-            finally
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            }
-        }
-
-        private static void EnsureCachedBytes(ReadOnlySpan<byte> data, string destPath)
-        {
-            if (File.Exists(destPath) && new FileInfo(destPath).Length == data.Length)
-            {
-                return;
-            }
-            string tmp = destPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N")[..6] + ".tmp";
-            try
-            {
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    fs.Write(data);
-                }
-                File.Move(tmp, destPath, overwrite: true);
-            }
-            finally
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            }
-        }
-
         private static DirectoryInfo PrepareClientTags(string metadataPath, string ensemblePath,
-            string midturnPath, Func<float[]> clientTags, string persistentCacheRoot,
-            out bool deleteOnDispose, out string cacheKey)
+            string midturnPath, Func<float[]> clientTags)
         {
-            deleteOnDispose = true;
-            cacheKey = null;
             if (!File.Exists(metadataPath))
             {
                 return null;
@@ -578,26 +350,6 @@ namespace GwentHost.V2
             {
                 throw new InvalidDataException("The installed client's card definitions do not match this model.");
             }
-
-            if (!string.IsNullOrEmpty(persistentCacheRoot))
-            {
-                cacheKey = ComputeModelKey(ensemblePath, midturnPath, checksum);
-                string persistentModelDir = Path.Combine(persistentCacheRoot, cacheKey, "models");
-                try
-                {
-                    Directory.CreateDirectory(persistentModelDir);
-                    EnsureCachedBytes(tags, Path.Combine(persistentModelDir, "client-static-tags.bin"));
-                    EnsureCachedFile(ensemblePath, Path.Combine(persistentModelDir, Path.GetFileName(ensemblePath)));
-                    EnsureCachedFile(midturnPath, Path.Combine(persistentModelDir, Path.GetFileName(midturnPath)));
-                    deleteOnDispose = false;
-                    return new DirectoryInfo(persistentModelDir);
-                }
-                catch
-                {
-                    // Fall back to ephemeral temp directory if persistent cache is not writable.
-                }
-            }
-
             DirectoryInfo modelDirectory = Directory.CreateTempSubdirectory("gwent-model-");
             try
             {
@@ -608,217 +360,12 @@ namespace GwentHost.V2
                 {
                     File.Copy(path, Path.Combine(modelDirectory.FullName, Path.GetFileName(path)));
                 }
-                deleteOnDispose = true;
                 return modelDirectory;
             }
             catch
             {
                 DeleteLocalModels(modelDirectory);
                 throw;
-            }
-        }
-
-        private static bool ExtractSymbolicDims(InferenceSession session, out string symB, out string symE, out string symA, out string symPH)
-        {
-            symB = symE = symA = symPH = null;
-            if (session.InputMetadata.TryGetValue("entity_ids", out NodeMetadata entMeta) && entMeta.SymbolicDimensions.Length >= 2)
-            {
-                symB = entMeta.SymbolicDimensions[0];
-                symE = entMeta.SymbolicDimensions[1];
-            }
-            if (session.InputMetadata.TryGetValue("action_card_ids", out NodeMetadata actMeta) && actMeta.SymbolicDimensions.Length >= 2)
-            {
-                symA = actMeta.SymbolicDimensions[1];
-            }
-            if (session.InputMetadata.TryGetValue("priv_hand_ids", out NodeMetadata phMeta) && phMeta.SymbolicDimensions.Length >= 2)
-            {
-                symPH = phMeta.SymbolicDimensions[1];
-            }
-            return !string.IsNullOrEmpty(symB) && !string.IsNullOrEmpty(symE) && !string.IsNullOrEmpty(symA);
-        }
-
-        private bool TryBuildCoreMlBuckets(string ensPath, string midPath, string ortCacheBase,
-            out StaticCoreMlBucket[] ensBuckets, out StaticCoreMlBucket[] midBuckets)
-        {
-            ensBuckets = null;
-            midBuckets = null;
-            if (!ExtractSymbolicDims(m_Ensemble, out string eB, out string eE, out string eA, out string ePH) ||
-                !ExtractSymbolicDims(m_Midturn, out string mB, out string mE, out string mA, out string mPH))
-            {
-                return false;
-            }
-
-            try
-            {
-                Directory.CreateDirectory(ortCacheBase);
-            }
-            catch (Exception ex)
-            {
-                m_Log?.Invoke($"CoreML MLProgram cache directory unavailable ({ortCacheBase}): {ex.Message}");
-                return false;
-            }
-
-            // Static buckets calibrated on Apple Silicon ANE/GPU (CoreML MLProgram):
-            //   - E=64/A=32 covers Round 1 & early Round 2 (21 ms @ B=16, 35 ms @ B=32)
-            //   - E=96/A=32 covers Round 2 & most of Round 3 (50 ms @ B=32)
-            //   - E=128/A=48 @ B=16 stays in ANE SRAM for heavy late Round 3 boards (72 ms @ B=16)
-            //   - Midturn E=96/A=32 covers R1-R3 in one bucket (13.5 ms @ B=16, 20.3 ms @ B=32)
-            ensBuckets = new[]
-            {
-                new StaticCoreMlBucket("ens_b32_e64_a32", false, ensPath, Path.Combine(ortCacheBase, "ens_b32_e64_a32_p16"),
-                    32, 64, 32, 16, 35.3, prewarm: true, eB, eE, eA, ePH),
-                new StaticCoreMlBucket("ens_b32_e96_a32", false, ensPath, Path.Combine(ortCacheBase, "ens_b32_e96_a32_p16"),
-                    32, 96, 32, 16, 50.3, prewarm: true, eB, eE, eA, ePH),
-                new StaticCoreMlBucket("ens_b16_e64_a32", false, ensPath, Path.Combine(ortCacheBase, "ens_b16_e64_a32_p16"),
-                    16, 64, 32, 16, 21.4, prewarm: true, eB, eE, eA, ePH),
-                new StaticCoreMlBucket("ens_b16_e128_a48", false, ensPath, Path.Combine(ortCacheBase, "ens_b16_e128_a48_p16"),
-                    16, 128, 48, 16, 71.9, prewarm: false, eB, eE, eA, ePH),
-            };
-            midBuckets = new[]
-            {
-                new StaticCoreMlBucket("mid_b32_e96_a32", true, midPath, Path.Combine(ortCacheBase, "mid_b32_e96_a32_p16"),
-                    32, 96, 32, 16, 20.3, prewarm: true, mB, mE, mA, mPH),
-                new StaticCoreMlBucket("mid_b16_e96_a32", true, midPath, Path.Combine(ortCacheBase, "mid_b16_e96_a32_p16"),
-                    16, 96, 32, 16, 13.5, prewarm: true, mB, mE, mA, mPH),
-            };
-            return true;
-        }
-
-        private void EnqueuePrewarmBuckets()
-        {
-            // Order: midturn B=32 (fast 14s cold / 2s warm), ensemble B=32 E=64, ensemble B=32 E=96,
-            // then B=16 Fast-tier buckets so both Master (2048) and Fast (512) run at full ANE speed.
-            StaticCoreMlBucket[] order =
-            {
-                m_MidturnBuckets[0],   // mid_b32_e96
-                m_EnsembleBuckets[0],  // ens_b32_e64
-                m_EnsembleBuckets[1],  // ens_b32_e96
-                m_MidturnBuckets[1],   // mid_b16_e96
-                m_EnsembleBuckets[2],  // ens_b16_e64
-            };
-            foreach (StaticCoreMlBucket b in order)
-            {
-                EnqueueBucket(b);
-            }
-        }
-
-        private void EnqueueBucket(StaticCoreMlBucket bucket)
-        {
-            if (bucket == null || bucket.Session != null || bucket.Failed)
-            {
-                return;
-            }
-            if (Interlocked.CompareExchange(ref bucket.Queued, 1, 0) != 0)
-            {
-                return;
-            }
-            lock (m_CoreMlLock)
-            {
-                if (!m_Disposed)
-                {
-                    m_CompileQueue.Enqueue(bucket);
-                    Monitor.Pulse(m_CoreMlLock);
-                }
-            }
-        }
-
-        private void CoreMlCompileLoop()
-        {
-            CancellationToken ct = m_DisposeCts.Token;
-            while (!ct.IsCancellationRequested)
-            {
-                StaticCoreMlBucket next;
-                lock (m_CoreMlLock)
-                {
-                    while (!m_Disposed && m_CompileQueue.Count == 0)
-                    {
-                        Monitor.Wait(m_CoreMlLock, 500);
-                    }
-                    if (m_Disposed) return;
-                    next = m_CompileQueue.Dequeue();
-                }
-
-                // Wait briefly if a live search is actively running and this bucket requires a cold compile.
-                if (!next.HasDiskCache())
-                {
-                    while (!ct.IsCancellationRequested && Volatile.Read(ref m_ActiveInference) > 0)
-                    {
-                        Thread.Sleep(50);
-                    }
-                }
-                if (ct.IsCancellationRequested) return;
-
-                CompileBucket(next);
-            }
-        }
-
-        private void CompileBucket(StaticCoreMlBucket bucket)
-        {
-            lock (bucket.CompileLock)
-            {
-                if (bucket.Session != null || bucket.Failed || m_DisposeCts.IsCancellationRequested)
-                {
-                    return;
-                }
-                Stopwatch sw = Stopwatch.StartNew();
-                InferenceSession session = null;
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    bool hadCache = bucket.HasDiskCache();
-                    try
-                    {
-                        Directory.CreateDirectory(bucket.CacheDir);
-                        using SessionOptions opts = BaseOptions(m_CpuThreads);
-                        opts.AddFreeDimensionOverrideByName(bucket.SymB, bucket.B);
-                        opts.AddFreeDimensionOverrideByName(bucket.SymE, bucket.E);
-                        opts.AddFreeDimensionOverrideByName(bucket.SymA, bucket.A);
-                        if (!string.IsNullOrEmpty(bucket.SymPH))
-                        {
-                            opts.AddFreeDimensionOverrideByName(bucket.SymPH, bucket.PH);
-                        }
-                        string computeUnits = (Environment.GetEnvironmentVariable("GWENT_V2_COREML_UNITS") ?? "ALL").Trim();
-                        if (string.IsNullOrEmpty(computeUnits)) computeUnits = "ALL";
-                        opts.AppendExecutionProvider("CoreML", new Dictionary<string, string>
-                        {
-                            ["ModelFormat"] = "MLProgram",
-                            ["MLComputeUnits"] = computeUnits,
-                            ["AllowLowPrecisionAccumulationOnGPU"] = "1",
-                            ["ModelCacheDirectory"] = bucket.CacheDir,
-                        });
-                        session = new InferenceSession(bucket.ModelPath, opts);
-                        if (m_DisposeCts.IsCancellationRequested)
-                        {
-                            session.Dispose();
-                            return;
-                        }
-                        lock (m_CoreMlLock)
-                        {
-                            if (m_Disposed)
-                            {
-                                session.Dispose();
-                                return;
-                            }
-                            bucket.Session = session;
-                            session = null;
-                        }
-                        m_Log?.Invoke($"CoreML MLProgram bucket {bucket.Key} ready in {sw.ElapsedMilliseconds} ms");
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        session?.Dispose();
-                        session = null;
-                        if (attempt == 0 && hadCache && !m_DisposeCts.IsCancellationRequested)
-                        {
-                            // Recover cleanly if a prior run was interrupted mid-compile.
-                            try { Directory.Delete(bucket.CacheDir, recursive: true); } catch { }
-                            continue;
-                        }
-                        bucket.Failed = true;
-                        m_Log?.Invoke($"CoreML MLProgram bucket {bucket.Key} unavailable: {ex.Message}");
-                        return;
-                    }
-                }
             }
         }
 
@@ -835,23 +382,6 @@ namespace GwentHost.V2
         public void Warmup(Action<string> log = null)
         {
             Stopwatch sw = Stopwatch.StartNew();
-            bool syncCoreMl = Environment.GetEnvironmentVariable("GWENT_V2_COREML_SYNC") == "1";
-            if (syncCoreMl && m_EnsembleBuckets != null && m_MidturnBuckets != null)
-            {
-                // Synchronously compile/load the primary buckets (used by benchmarks and parity checks).
-                foreach (StaticCoreMlBucket b in new[]
-                {
-                    m_MidturnBuckets[0],
-                    m_EnsembleBuckets[0],
-                    m_EnsembleBuckets[1],
-                    m_MidturnBuckets[1],
-                    m_EnsembleBuckets[2],
-                })
-                {
-                    CompileBucket(b);
-                }
-            }
-
             const int maxB = 16, e = 16, a = 8, ph = 4;
             var dummy = new V2BatchInputs();
             dummy.EnsureCapacity(maxB, e, a, ph);
@@ -890,8 +420,11 @@ namespace GwentHost.V2
                 {
                     "cuda" => new[] { "cuda" },
                     "dml" or "directml" => new[] { "dml" },
-                    "coreml-legacy" => new[] { "coreml" },
-                    _ => new[] { "cuda", "dml" },
+                    "webgpu" => new[] { "webgpu" },
+                    "coreml" => new[] { "coreml" },
+                    // On macOS, ONNX Runtime's WebGPU EP runs directly on Apple Metal
+                    // with full dynamic-shape support and no CoreML static compilation.
+                    _ => OperatingSystem.IsMacOS() ? new[] { "webgpu" } : new[] { "cuda", "dml" },
                 };
                 foreach (string ep in order)
                 {
@@ -944,6 +477,10 @@ namespace GwentHost.V2
                         opts.EnableMemoryPattern = false;
                         opts.AppendExecutionProvider_DML(0);
                         break;
+                    case "webgpu":
+                        opts.AddSessionConfigEntry("ep.webgpuexecutionprovider.powerPreference", "high-performance");
+                        opts.AppendExecutionProvider("WebGPU", new Dictionary<string, string>());
+                        break;
                     case "coreml":
                         opts.AppendExecutionProvider_CoreML((CoreMLFlags)0);
                         break;
@@ -960,47 +497,6 @@ namespace GwentHost.V2
                 session = null;
                 return false;
             }
-        }
-
-        private StaticCoreMlBucket SelectCoreMlBucket(StaticCoreMlBucket[] buckets, int b, int e, int a, int ph, int minBatchForCoreMl)
-        {
-            if (buckets == null || b < minBatchForCoreMl)
-            {
-                return null;
-            }
-            StaticCoreMlBucket bestReady = null;
-            double bestReadyCost = double.PositiveInfinity;
-            StaticCoreMlBucket bestUnready = null;
-            double bestUnreadyCost = double.PositiveInfinity;
-
-            for (int i = 0; i < buckets.Length; i++)
-            {
-                StaticCoreMlBucket cand = buckets[i];
-                if (cand.Failed || !cand.Fits(e, a, ph))
-                {
-                    continue;
-                }
-                double cost = cand.EstimatedCost(b);
-                if (cand.Session != null)
-                {
-                    if (cost < bestReadyCost)
-                    {
-                        bestReadyCost = cost;
-                        bestReady = cand;
-                    }
-                }
-                else if (cost < bestUnreadyCost)
-                {
-                    bestUnreadyCost = cost;
-                    bestUnready = cand;
-                }
-            }
-
-            if (bestUnready != null && (bestReady == null || bestUnreadyCost < bestReadyCost * 0.85))
-            {
-                EnqueueBucket(bestUnready);
-            }
-            return bestReady;
         }
 
         private static NamedOnnxValue Tensor1D(string name, long[] data, int d0) =>
@@ -1050,153 +546,6 @@ namespace GwentHost.V2
             return feeds;
         }
 
-        private void PackPaddedChunk(V2BatchInputs src, int rowOffset, int chunkLen,
-            int padB, int padE, int padA, int padPH, bool includePriv)
-        {
-            int srcE = Math.Max(1, src.MaxEntities);
-            int srcA = Math.Max(1, src.MaxActions);
-            int srcPH = Math.Max(1, src.MaxPrivHand);
-
-            V2BatchInputs dst = m_PadScratch;
-            dst.EnsureCapacity(padB, padE, padA, padPH);
-            dst.BatchSize = padB;
-            dst.MaxEntities = padE;
-            dst.MaxActions = padA;
-            dst.MaxPrivHand = padPH;
-
-            int eTotal = padB * padE;
-            int aTotal = padB * padA;
-            Array.Clear(dst.EntityIds, 0, eTotal);
-            Array.Clear(dst.EntityZones, 0, eTotal);
-            Array.Clear(dst.EntityFeats, 0, eTotal * V2Encoder.EntityFeatDim);
-            Array.Clear(dst.Globals, 0, padB * V2Encoder.GlobalFeatDim);
-            Array.Clear(dst.SourceTemplateId, 0, padB);
-            Array.Clear(dst.ActionCardIds, 0, aTotal);
-            Array.Clear(dst.ActionLeftIds, 0, aTotal);
-            Array.Clear(dst.ActionRightIds, 0, aTotal);
-            Array.Clear(dst.ActionKinds, 0, aTotal);
-            Array.Clear(dst.ActionFeats, 0, aTotal * V2Encoder.ActionFeatDim);
-
-            Array.Copy(src.Globals, rowOffset * V2Encoder.GlobalFeatDim, dst.Globals, 0, chunkLen * V2Encoder.GlobalFeatDim);
-            Array.Copy(src.SourceTemplateId, rowOffset, dst.SourceTemplateId, 0, chunkLen);
-            Array.Copy(src.EntityCount, rowOffset, dst.EntityCount, 0, chunkLen);
-            Array.Copy(src.ActionCount, rowOffset, dst.ActionCount, 0, chunkLen);
-            for (int r = chunkLen; r < padB; r++)
-            {
-                dst.EntityCount[r] = 1;
-                dst.ActionCount[r] = 1;
-            }
-
-            int eFeatRow = srcE * V2Encoder.EntityFeatDim;
-            int padEFeatRow = padE * V2Encoder.EntityFeatDim;
-            int aFeatRow = srcA * V2Encoder.ActionFeatDim;
-            int padAFeatRow = padA * V2Encoder.ActionFeatDim;
-
-            for (int i = 0; i < chunkLen; i++)
-            {
-                int sr = rowOffset + i;
-                Array.Copy(src.EntityIds, sr * srcE, dst.EntityIds, i * padE, srcE);
-                Array.Copy(src.EntityZones, sr * srcE, dst.EntityZones, i * padE, srcE);
-                Array.Copy(src.EntityFeats, sr * eFeatRow, dst.EntityFeats, i * padEFeatRow, eFeatRow);
-
-                Array.Copy(src.ActionCardIds, sr * srcA, dst.ActionCardIds, i * padA, srcA);
-                Array.Copy(src.ActionLeftIds, sr * srcA, dst.ActionLeftIds, i * padA, srcA);
-                Array.Copy(src.ActionRightIds, sr * srcA, dst.ActionRightIds, i * padA, srcA);
-                Array.Copy(src.ActionKinds, sr * srcA, dst.ActionKinds, i * padA, srcA);
-                Array.Copy(src.ActionFeats, sr * aFeatRow, dst.ActionFeats, i * padAFeatRow, aFeatRow);
-            }
-
-            if (includePriv)
-            {
-                int phTotal = padB * padPH;
-                Array.Clear(dst.PrivHandIds, 0, phTotal);
-                Array.Clear(dst.PrivHandFeats, 0, phTotal * V2Encoder.PrivHandFeatDim);
-                Array.Clear(dst.PrivFeats, 0, padB * V2Encoder.PrivFeatDim);
-                Array.Copy(src.PrivFeats, rowOffset * V2Encoder.PrivFeatDim, dst.PrivFeats, 0, chunkLen * V2Encoder.PrivFeatDim);
-                Array.Copy(src.PrivHandCount, rowOffset, dst.PrivHandCount, 0, chunkLen);
-                for (int r = chunkLen; r < padB; r++)
-                {
-                    dst.PrivHandCount[r] = 1;
-                }
-                int phFeatRow = srcPH * V2Encoder.PrivHandFeatDim;
-                int padPHFeatRow = padPH * V2Encoder.PrivHandFeatDim;
-                for (int i = 0; i < chunkLen; i++)
-                {
-                    int sr = rowOffset + i;
-                    Array.Copy(src.PrivHandIds, sr * srcPH, dst.PrivHandIds, i * padPH, srcPH);
-                    Array.Copy(src.PrivHandFeats, sr * phFeatRow, dst.PrivHandFeats, i * padPHFeatRow, phFeatRow);
-                }
-            }
-        }
-
-        private V2FullOutputs RunBucketed(StaticCoreMlBucket bucket, V2BatchInputs inp,
-            IReadOnlyCollection<string> outputNames, bool includePriv)
-        {
-            int b = inp.BatchSize;
-            int a = Math.Max(1, inp.MaxActions);
-            float[] pl = null, fv = null, pv = null, bh = null, bd = null, bb = null;
-            int vocab = 0;
-
-            InferenceSession sess = bucket.Session;
-            for (int offset = 0; offset < b; offset += bucket.B)
-            {
-                int chunk = Math.Min(bucket.B, b - offset);
-                PackPaddedChunk(inp, offset, chunk, bucket.B, bucket.E, bucket.A, bucket.PH, includePriv);
-                List<NamedOnnxValue> feeds = includePriv ? BuildFullFeeds(m_PadScratch) : BuildFairFeeds(m_PadScratch);
-                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = sess.Run(feeds, outputNames);
-                foreach (DisposableNamedOnnxValue res in results)
-                {
-                    var t = res.AsTensor<float>();
-                    float[] src = t is DenseTensor<float> dt ? dt.Buffer.ToArray() : t.ToArray();
-                    switch (res.Name)
-                    {
-                        case "policy_logits":
-                            pl ??= new float[b * a];
-                            for (int i = 0; i < chunk; i++)
-                            {
-                                Array.Copy(src, i * bucket.A, pl, (offset + i) * a, a);
-                            }
-                            break;
-                        case "fair_v":
-                            fv ??= new float[b];
-                            Array.Copy(src, 0, fv, offset, chunk);
-                            break;
-                        case "priv_v":
-                            pv ??= new float[b];
-                            Array.Copy(src, 0, pv, offset, chunk);
-                            break;
-                        case "belief_hand_probs":
-                            vocab = t.Dimensions[1];
-                            bh ??= new float[b * vocab];
-                            Array.Copy(src, 0, bh, offset * vocab, chunk * vocab);
-                            break;
-                        case "belief_deck_probs":
-                            if (vocab == 0) vocab = t.Dimensions[1];
-                            bd ??= new float[b * vocab];
-                            Array.Copy(src, 0, bd, offset * vocab, chunk * vocab);
-                            break;
-                        case "belief_buffs":
-                            bb ??= new float[b * 4];
-                            Array.Copy(src, 0, bb, offset * 4, chunk * 4);
-                            break;
-                    }
-                }
-            }
-
-            return new V2FullOutputs
-            {
-                BatchSize = b,
-                MaxActions = a,
-                VocabSize = vocab,
-                PolicyLogits = pl,
-                FairV = fv,
-                PrivV = pv,
-                BeliefHandProbs = bh,
-                BeliefDeckProbs = bd,
-                BeliefBuffs = bb,
-            };
-        }
-
         private static V2FullOutputs RunSession(InferenceSession session, List<NamedOnnxValue> feeds,
             IReadOnlyCollection<string> outputNames, int batchSize, int maxActions)
         {
@@ -1234,42 +583,18 @@ namespace GwentHost.V2
             };
         }
 
-        private V2FullOutputs EvalEnsembleCore(V2BatchInputs inp, IReadOnlyCollection<string> outputs)
-        {
-            Interlocked.Increment(ref m_ActiveInference);
-            try
-            {
-                long t0 = m_Profile ? Stopwatch.GetTimestamp() : 0;
-                int e = Math.Max(1, inp.MaxEntities);
-                int a = Math.Max(1, inp.MaxActions);
-                int ph = Math.Max(1, inp.MaxPrivHand);
-                StaticCoreMlBucket bucket = SelectCoreMlBucket(m_EnsembleBuckets, inp.BatchSize, e, a, ph, minBatchForCoreMl: 3);
-                V2FullOutputs res = bucket != null
-                    ? RunBucketed(bucket, inp, outputs, includePriv: true)
-                    : RunSession(m_Ensemble, BuildFullFeeds(inp), outputs, inp.BatchSize, a);
-                if (m_Profile)
-                {
-                    double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-                    RecordProfile(bucket != null ? bucket.Key : "ens_cpu", inp.BatchSize, ms);
-                }
-                return res;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref m_ActiveInference);
-            }
-        }
+        public V2FullOutputs EvalFull(V2BatchInputs inp) =>
+            RunSession(m_Ensemble, BuildFullFeeds(inp), s_FullOutputs, inp.BatchSize, Math.Max(1, inp.MaxActions));
 
-        public V2FullOutputs EvalFull(V2BatchInputs inp) => EvalEnsembleCore(inp, s_FullOutputs);
-
-        public V2FullOutputs EvalRoot(V2BatchInputs inp) => EvalEnsembleCore(inp, s_RootOutputs);
+        public V2FullOutputs EvalRoot(V2BatchInputs inp) =>
+            RunSession(m_Ensemble, BuildFullFeeds(inp), s_RootOutputs, inp.BatchSize, Math.Max(1, inp.MaxActions));
 
         public V2FullOutputs EvalBaseline(V2BatchInputs inp, double privBlend = 0.35)
         {
             string[] outputs = privBlend == 0 ? s_BaselineFairOnlyOutputs
                 : privBlend >= 0.999 ? s_BaselinePrivOnlyOutputs
                 : s_BaselineOutputs;
-            return EvalEnsembleCore(inp, outputs);
+            return RunSession(m_Ensemble, BuildFullFeeds(inp), outputs, inp.BatchSize, Math.Max(1, inp.MaxActions));
         }
 
         public V2FullOutputs EvalLeaves(V2BatchInputs inp, double privBlend = 0.35)
@@ -1277,41 +602,14 @@ namespace GwentHost.V2
             string[] outputs = privBlend == 0 ? s_LeafFairOnlyOutputs
                 : privBlend >= 0.999 ? s_LeafPrivOnlyOutputs
                 : s_LeafOutputs;
-            return EvalEnsembleCore(inp, outputs);
+            return RunSession(m_Ensemble, BuildFullFeeds(inp), outputs, inp.BatchSize, Math.Max(1, inp.MaxActions));
         }
 
         public float[] EvalMidturn(V2BatchInputs inp)
         {
-            Interlocked.Increment(ref m_ActiveInference);
-            try
-            {
-                long t0 = m_Profile ? Stopwatch.GetTimestamp() : 0;
-                int e = Math.Max(1, inp.MaxEntities);
-                int a = Math.Max(1, inp.MaxActions);
-                int ph = m_MidturnTakesPriv ? Math.Max(1, inp.MaxPrivHand) : 1;
-                StaticCoreMlBucket bucket = SelectCoreMlBucket(m_MidturnBuckets, inp.BatchSize, e, a, ph, minBatchForCoreMl: 5);
-                float[] logits;
-                if (bucket != null)
-                {
-                    logits = RunBucketed(bucket, inp, s_MidturnPolicyOutput, includePriv: m_MidturnTakesPriv).PolicyLogits;
-                }
-                else
-                {
-                    List<NamedOnnxValue> feeds = m_MidturnTakesPriv ? BuildFullFeeds(inp) : BuildFairFeeds(inp);
-                    using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = m_Midturn.Run(feeds, s_MidturnPolicyOutput);
-                    logits = results.First().AsTensor<float>().ToArray();
-                }
-                if (m_Profile)
-                {
-                    double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-                    RecordProfile(bucket != null ? bucket.Key : "mid_cpu", inp.BatchSize, ms);
-                }
-                return logits;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref m_ActiveInference);
-            }
+            List<NamedOnnxValue> feeds = m_MidturnTakesPriv ? BuildFullFeeds(inp) : BuildFairFeeds(inp);
+            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = m_Midturn.Run(feeds, s_MidturnPolicyOutput);
+            return results.First().AsTensor<float>().ToArray();
         }
 
         public V2FullOutputs EvalMidturnValues(V2BatchInputs inp, double privBlend = 0.35)
@@ -1326,65 +624,15 @@ namespace GwentHost.V2
             string[] outputs = privBlend == 0 ? s_BaselineFairOnlyOutputs
                 : privBlend >= 0.999 ? s_BaselinePrivOnlyOutputs
                 : s_BaselineOutputs;
-            Interlocked.Increment(ref m_ActiveInference);
-            try
-            {
-                long t0 = m_Profile ? Stopwatch.GetTimestamp() : 0;
-                int e = Math.Max(1, inp.MaxEntities);
-                int a = Math.Max(1, inp.MaxActions);
-                int ph = m_MidturnTakesPriv ? Math.Max(1, inp.MaxPrivHand) : 1;
-                StaticCoreMlBucket bucket = SelectCoreMlBucket(m_MidturnBuckets, inp.BatchSize, e, a, ph, minBatchForCoreMl: 5);
-                V2FullOutputs res;
-                if (bucket != null)
-                {
-                    res = RunBucketed(bucket, inp, outputs, includePriv: m_MidturnTakesPriv);
-                }
-                else
-                {
-                    List<NamedOnnxValue> feeds = m_MidturnTakesPriv ? BuildFullFeeds(inp) : BuildFairFeeds(inp);
-                    res = RunSession(m_Midturn, feeds, outputs, inp.BatchSize, a);
-                }
-                if (m_Profile)
-                {
-                    double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
-                    RecordProfile(bucket != null ? bucket.Key + "_v" : "midv_cpu", inp.BatchSize, ms);
-                }
-                return res;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref m_ActiveInference);
-            }
+            List<NamedOnnxValue> feeds = m_MidturnTakesPriv ? BuildFullFeeds(inp) : BuildFairFeeds(inp);
+            return RunSession(m_Midturn, feeds, outputs, inp.BatchSize, Math.Max(1, inp.MaxActions));
         }
 
         public void Dispose()
         {
-            lock (m_CoreMlLock)
-            {
-                m_Disposed = true;
-                m_CompileQueue.Clear();
-                Monitor.PulseAll(m_CoreMlLock);
-            }
-            m_DisposeCts.Cancel();
-            if (m_CompilerThread != null && m_CompilerThread.IsAlive)
-            {
-                m_CompilerThread.Join(TimeSpan.FromSeconds(2));
-            }
-            if (m_EnsembleBuckets != null)
-            {
-                foreach (StaticCoreMlBucket b in m_EnsembleBuckets) b.Dispose();
-            }
-            if (m_MidturnBuckets != null)
-            {
-                foreach (StaticCoreMlBucket b in m_MidturnBuckets) b.Dispose();
-            }
             m_Ensemble?.Dispose();
             m_Midturn?.Dispose();
-            m_DisposeCts.Dispose();
-            if (m_DeleteLocalModels)
-            {
-                DeleteLocalModels(m_LocalModels);
-            }
+            DeleteLocalModels(m_LocalModels);
         }
     }
 }

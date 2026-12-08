@@ -381,11 +381,6 @@ namespace GwentHost.V2
                 int evaluated = 0;
                 long updates = 0;
                 int worldOffset = 0;
-                bool profile = Environment.GetEnvironmentVariable("GWENT_V2_PROFILE") == "1";
-                if (profile) m_Model.ResetProfile();
-                double tSetup = clock.Elapsed.TotalMilliseconds;
-                double tSelect = 0, tRoll = 0, tEval = 0, tBackup = 0;
-                int maxE = 0, maxA = 0, maxPH = 0;
                 for (int iteration = 0; iteration < iterations && !OutOfTime(); iteration++)
                 {
                     m_Catalog.ClearSpawnedCardIds();
@@ -394,7 +389,6 @@ namespace GwentHost.V2
                     var leaves = new Leaf[worlds.Count];
                     try
                     {
-                        double p0 = profile ? clock.Elapsed.TotalMilliseconds : 0;
                         for (int slot = 0; slot < worlds.Count; slot++)
                         {
                             int i = (worldOffset + slot) % worlds.Count;
@@ -402,17 +396,8 @@ namespace GwentHost.V2
                             SelectLeaf(leaves[i], worlds[i], request, seat, arena, settings, groupPrefix, rootKeys, defaults.CPuct);
                         }
                         worldOffset = (worldOffset + 1) % worlds.Count;
-                        double p1 = profile ? clock.Elapsed.TotalMilliseconds : 0;
                         RollForward(leaves, seat, defaults.PrivBlend, midturnTopK, maxMidturnSteps);
-                        double p2 = profile ? clock.Elapsed.TotalMilliseconds : 0;
                         evaluated += Evaluate(leaves, seat, defaults.PrivBlend);
-                        double p3 = profile ? clock.Elapsed.TotalMilliseconds : 0;
-                        if (profile)
-                        {
-                            maxE = Math.Max(maxE, m_BatchInputs.MaxEntities);
-                            maxA = Math.Max(maxA, m_BatchInputs.MaxActions);
-                            maxPH = Math.Max(maxPH, m_BatchInputs.MaxPrivHand);
-                        }
                         for (int i = 0; i < leaves.Length; i++)
                         {
                             Leaf leaf = leaves[i];
@@ -426,14 +411,6 @@ namespace GwentHost.V2
                                 rejected++;
                             }
                         }
-                        if (profile)
-                        {
-                            double p4 = clock.Elapsed.TotalMilliseconds;
-                            tSelect += p1 - p0;
-                            tRoll += p2 - p1;
-                            tEval += p3 - p2;
-                            tBackup += p4 - p3;
-                        }
                     }
                     finally
                     {
@@ -443,10 +420,6 @@ namespace GwentHost.V2
                             leaves[i]?.DisposeCursors();
                         }
                     }
-                }
-                if (profile)
-                {
-                    m_Log?.Invoke($"Profile {search.Id}: total={clock.Elapsed.TotalMilliseconds:F0}ms setup={tSetup:F0}ms select={tSelect:F0}ms roll={tRoll:F0}ms eval={tEval:F0}ms backup={tBackup:F0}ms maxShape=({worlds.Count},{maxE},{maxA},{maxPH}) nn=[{m_Model.FormatProfile()}]");
                 }
                 if (rejected > 0)
                 {

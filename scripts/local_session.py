@@ -163,23 +163,12 @@ def md5(path):
     return hashlib.md5(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
-def _lower_worker_priority():
-    """Run the macOS search worker at lower scheduling priority so AI turns do not
-    starve UI/audio or spin fans aggressively."""
-    try:
-        os.nice(10)
-    except OSError:
-        pass
-
-
 class SearchWorker:
     """The .NET 10 neural ONNX search worker on a fixed localhost port."""
 
     def __init__(self, env, log_dir):
         self.port = free_port()
         self.env = dict(env)
-        if MACOS:
-            self.env.setdefault('GWENT_V2_COREML_CACHE_DIR', str(RUNTIME / 'coreml-cache'))
         self.command = onnx_worker_command(env, self.port)
         self.restarts = 0
         self.log = (log_dir / 'search-worker.log').open('a')
@@ -187,10 +176,10 @@ class SearchWorker:
         self.process = self.start()
 
     def start(self):
-        kwargs = dict(cwd=ROOT, env=self.env, stdout=self.log, stderr=subprocess.STDOUT)
-        if MACOS:
-            kwargs['preexec_fn'] = _lower_worker_priority
-        return subprocess.Popen(self.command, **kwargs)
+        # Keep normal scheduling priority on macOS: nice(10) demotes the search
+        # worker onto efficiency cores and slows neural inference.
+        return subprocess.Popen(self.command, cwd=ROOT, env=self.env,
+                                stdout=self.log, stderr=subprocess.STDOUT)
 
     def check(self):
         if self.process.poll() is not None and self.restarts < WORKER_RESTARTS:

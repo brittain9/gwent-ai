@@ -4,6 +4,16 @@ Notable changes to the project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-07
+
+### Fixed
+
+- Replaced macOS CoreML static-shape compilation with ONNX Runtime's native
+  WebGPU (Apple Metal) execution provider, eliminating slow first-run
+  compilation, large on-disk model caches, and CoreML runtime errors (`-9`).
+- Removed `os.nice(10)` throttling on the macOS search worker so Apple silicon
+  keeps inference off efficiency cores.
+
 ## [1.0.1] - 2026-12-07
 
 ### Changed

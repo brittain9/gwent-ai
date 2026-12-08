@@ -3,7 +3,7 @@
 Tested on Apple silicon (macOS 26). Intel Macs are untested.
 
 [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-(`gwent-ai-v1.0.1.zip`) and extract it beside your [client](client.md) as
+(`gwent-ai-v1.0.2.zip`) and extract it beside your [client](client.md) as
 `gwent-ai/` and `client/`.
 
 ## Prerequisites
@@ -58,9 +58,9 @@ card shows its standard art cleanly.
   10 unfocused) and turn MSAA off on Retina. Pass `--eco` for quieter fans and
   longer battery life (40 FPS, 2:1 non-Retina scaling, low-power DXVK/Unity),
   or tune with `--fps N` and `--no-retina` / `--retina`.
-- On Apple silicon, the neural search worker compiles static-shape CoreML models
-  in the background on startup and caches them under `.runtime/coreml-cache/`
-  for reuse across sessions.
+- On Apple silicon, the neural search worker runs directly on the Apple Metal
+  GPU via ONNX Runtime's WebGPU execution provider with full dynamic-shape
+  support and no startup model compilation or disk cache.
 - The download starts on the **Fast (512 simulations)** search budget. Press
   **F9 between games** (or open **Settings → Mod**) to adjust the search
   budget, opponent deck filters, emotes, opponent profiles, Coach, or Arena

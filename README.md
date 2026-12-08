@@ -59,7 +59,7 @@ metadata is derived locally from your copy of the client at setup and startup.
 ## Quick start
 
 [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-(`gwent-ai-v1.0.1.zip`). It includes the mod, the `.NET 10` neural search
+(`gwent-ai-v1.0.2.zip`). It includes the mod, the `.NET 10` neural search
 host, the ONNX models, the 2018 deck roster, and the local server. See
 [CHANGELOG.md](CHANGELOG.md) for release history.
 
@@ -93,7 +93,7 @@ and `client/`. Prefer building from source? See the
 [macOS](docs/install/macos.md#build-from-source) build sections.
 
 > **Platform status:** `1.0.0` has been exercised on Linux (x86-64), and
-> `1.0.1` on macOS (Apple silicon). Native Windows play awaits end-to-end
+> `1.0.2` on macOS (Apple silicon). Native Windows play awaits end-to-end
 > verification.
 
 ## Guides

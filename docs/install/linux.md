@@ -5,7 +5,7 @@ releases on Fedora 44). Debian and Ubuntu package names are listed below for
 convenience but remain untested.
 
 [Download the latest release](https://github.com/brittain9/gwent-ai/releases/latest)
-(`gwent-ai-v1.0.1.zip`) and extract it beside your [client](client.md) as
+(`gwent-ai-v1.0.2.zip`) and extract it beside your [client](client.md) as
 `gwent-ai/` and `client/`.
 
 ## Prerequisites

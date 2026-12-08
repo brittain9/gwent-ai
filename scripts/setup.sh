@@ -57,7 +57,7 @@ DXVK_MACOS_URL=https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-202
 DXVK_MACOS_SHA256=acd1520ad105d8ef124a09c8e11a259a5dc8bdc565ad18e0e52693f9807b2477
 # macOS: nginx is prebuilt by platform/macos/build-nginx.sh and attached to
 # this release. uv is astral's release asset, with the digest GitHub publishes.
-RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v1.0.1
+RUNTIME_MACOS=https://github.com/brittain9/gwent-ai/releases/download/v1.0.2
 NGINX_MACOS_URL=$RUNTIME_MACOS/nginx-1.30.5-arm64-macos.tar.xz
 NGINX_MACOS_SHA256=363178b062a74d9125b0206abec44e47bc2ba9ebdf1a6ec709c6b13360bcc2ac
 UV_MACOS_URL=https://github.com/astral-sh/uv/releases/download/0.10.9/uv-aarch64-apple-darwin.tar.gz
